@@ -94,8 +94,112 @@ interface HoverHint {
 }
 
 const REMINDER_STORAGE_KEY = 'farm-calculator-reminders'
+const SETTINGS_STORAGE_KEY = 'farm-calculator-settings-v1'
 const REMINDER_MIN_LEAD = 0
 const REMINDER_MAX_LEAD = 10
+
+interface CalculatorSettings {
+  realCropKey: string
+  realFriendCount: number
+  realWaitMode: RealWaitMode
+  realManualPercent: number
+  realMode: 'nextWater' | 'nextReduce'
+  nextWaterHours: number
+  nextWaterMins: number
+  reduceHours: number
+  reduceMins: number
+  currentHour: number
+  currentMinute: number
+  remainingHours: number
+  remainingMins: number
+  plantCropKey: string
+  plantFriendCount: number
+  plantWaitMode: PlantWaitMode
+  plantManualPercent: number
+  selectedCropId: string
+  amount: number
+  stallLevel: number
+  merchantMultiplier: number
+  baijiaBonus: boolean
+  proficiencyLevel: number
+}
+
+const realWaitModes: RealWaitMode[] = ['fastest', 'min', 'best', 'manual']
+const realModes: Array<CalculatorSettings['realMode']> = ['nextWater', 'nextReduce']
+const plantWaitModes: PlantWaitMode[] = ['min', 'best', 'manual', 'two']
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function clampNumber(value: unknown, fallback: number, min: number, max: number) {
+  const numberValue = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(numberValue)) return fallback
+  return Math.min(max, Math.max(min, numberValue))
+}
+
+function clampInteger(value: unknown, fallback: number, min: number, max: number) {
+  return Math.floor(clampNumber(value, fallback, min, max))
+}
+
+function pickOption<T extends string>(value: unknown, options: readonly T[], fallback: T): T {
+  return typeof value === 'string' && options.includes(value as T) ? value as T : fallback
+}
+
+function pickRuleKey(value: unknown, fallback: string) {
+  return typeof value === 'string' && getRuleByKey(value) ? value : fallback
+}
+
+function pickCropId(value: unknown, fallback: string) {
+  return typeof value === 'string' && cropPrices.some(crop => crop.id === value) ? value : fallback
+}
+
+function normalizeRemainingTime(hours: number, mins: number, maxMinutes: number) {
+  const total = hours * 60 + mins
+  if (total <= maxMinutes) return { hours, mins }
+  return {
+    hours: Math.floor(maxMinutes / 60),
+    mins: maxMinutes % 60,
+  }
+}
+
+function parseCalculatorSettings(raw: unknown): CalculatorSettings | null {
+  if (!isRecord(raw)) return null
+
+  const realCropKey = pickRuleKey(raw.realCropKey, '20h')
+  const maxRemainingMinutes = getRuleByKey(realCropKey)?.totalMinutes ?? 1200
+  const remaining = normalizeRemainingTime(
+    clampInteger(raw.remainingHours, 15, 0, Math.floor(maxRemainingMinutes / 60)),
+    clampInteger(raw.remainingMins, 12, 0, 59),
+    maxRemainingMinutes
+  )
+
+  return {
+    realCropKey,
+    realFriendCount: clampInteger(raw.realFriendCount, 1, 0, 4),
+    realWaitMode: pickOption(raw.realWaitMode, realWaitModes, 'best'),
+    realManualPercent: clampInteger(raw.realManualPercent, 15, 6, 24),
+    realMode: pickOption(raw.realMode, realModes, 'nextWater'),
+    nextWaterHours: clampNumber(raw.nextWaterHours, 0, 0, Number.MAX_SAFE_INTEGER),
+    nextWaterMins: clampInteger(raw.nextWaterMins, 0, 0, 59),
+    reduceHours: clampNumber(raw.reduceHours, 0, 0, Number.MAX_SAFE_INTEGER),
+    reduceMins: clampInteger(raw.reduceMins, 0, 0, 59),
+    currentHour: clampInteger(raw.currentHour, new Date().getHours(), 0, 23),
+    currentMinute: clampInteger(raw.currentMinute, new Date().getMinutes(), 0, 59),
+    remainingHours: remaining.hours,
+    remainingMins: remaining.mins,
+    plantCropKey: pickRuleKey(raw.plantCropKey, '28h'),
+    plantFriendCount: clampInteger(raw.plantFriendCount, 4, 0, 4),
+    plantWaitMode: pickOption(raw.plantWaitMode, plantWaitModes, 'min'),
+    plantManualPercent: clampInteger(raw.plantManualPercent, 15, 6, 24),
+    selectedCropId: pickCropId(raw.selectedCropId, 'xuri'),
+    amount: clampNumber(raw.amount, 1920, 0, 999999),
+    stallLevel: clampInteger(raw.stallLevel, 40, 1, 100),
+    merchantMultiplier: clampNumber(raw.merchantMultiplier, 2, 0, Number.MAX_SAFE_INTEGER),
+    baijiaBonus: typeof raw.baijiaBonus === 'boolean' ? raw.baijiaBonus : true,
+    proficiencyLevel: clampInteger(raw.proficiencyLevel, 10, 1, 10),
+  }
+}
 
 function clampReminderLead(value: number) {
   if (!Number.isFinite(value)) return REMINDER_MIN_LEAD
@@ -114,6 +218,10 @@ function getReminderPermission(): NotifierPermission {
 
 function getCropRuleName(key: string) {
   return getRuleByKey(key)?.name ?? '作物'
+}
+
+function formatReminderCropName(cropName: string) {
+  return `当前${cropName}作物`
 }
 
 function buildRealEventId(index: number, event: RealEvent) {
@@ -801,10 +909,13 @@ export default function CropCalculator() {
   const [notificationPermission, setNotificationPermission] = useState<NotifierPermission>('unsupported')
   const [activeReminderCandidateId, setActiveReminderCandidateId] = useState<string | null>(null)
   const [reminderPanelPosition, setReminderPanelPosition] = useState<ReminderPanelPosition | null>(null)
+  const [isReminderPanelClosing, setIsReminderPanelClosing] = useState(false)
   const [hoverHint, setHoverHint] = useState<HoverHint | null>(null)
   const [attentionEventId, setAttentionEventId] = useState<string | null>(null)
+  const [settingsReady, setSettingsReady] = useState(false)
   const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const alertRef = useRef(0)
+  const hasRestoredSettingsRef = useRef(false)
 
   const realRule = useMemo(() => getRuleByKey(realCropKey)!, [realCropKey])
   const totalMaturityMinutes = realRule.totalMinutes
@@ -890,6 +1001,53 @@ export default function CropCalculator() {
   }, [])
 
   useEffect(() => {
+    if (typeof window === 'undefined' || hasRestoredSettingsRef.current) return
+    hasRestoredSettingsRef.current = true
+
+    const stored = window.localStorage.getItem(SETTINGS_STORAGE_KEY)
+    if (!stored) {
+      setSettingsReady(true)
+      return
+    }
+
+    try {
+      const parsed = JSON.parse(stored)
+      const settings = parseCalculatorSettings(parsed)
+      if (!settings) {
+        setSettingsReady(true)
+        return
+      }
+
+      setRealCropKey(settings.realCropKey)
+      setRealFriendCount(settings.realFriendCount)
+      setRealWaitMode(settings.realWaitMode)
+      setRealManualPercent(settings.realManualPercent)
+      setRealMode(settings.realMode)
+      setNextWaterHours(settings.nextWaterHours)
+      setNextWaterMins(settings.nextWaterMins)
+      setReduceHours(settings.reduceHours)
+      setReduceMins(settings.reduceMins)
+      setCurrentHour(settings.currentHour)
+      setCurrentMinute(settings.currentMinute)
+      setRemainingHours(settings.remainingHours)
+      setRemainingMins(settings.remainingMins)
+      setPlantCropKey(settings.plantCropKey)
+      setPlantFriendCount(settings.plantFriendCount)
+      setPlantWaitMode(settings.plantWaitMode)
+      setPlantManualPercent(settings.plantManualPercent)
+      setSelectedCropId(settings.selectedCropId)
+      setAmount(settings.amount)
+      setStallLevel(settings.stallLevel)
+      setMerchantMultiplier(settings.merchantMultiplier)
+      setBaijiaBonus(settings.baijiaBonus)
+      setProficiencyLevel(settings.proficiencyLevel)
+    } catch {
+      window.localStorage.removeItem(SETTINGS_STORAGE_KEY)
+    }
+    setSettingsReady(true)
+  }, [])
+
+  useEffect(() => {
     if (typeof window === 'undefined') return
     const stored = window.localStorage.getItem(REMINDER_STORAGE_KEY)
     if (!stored) return
@@ -915,6 +1073,63 @@ export default function CropCalculator() {
     const values = Object.values(reminderMap).filter(item => item.remindAt > Date.now())
     window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(values))
   }, [reminderMap])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !settingsReady) return
+
+    const settings: CalculatorSettings = {
+      realCropKey,
+      realFriendCount,
+      realWaitMode,
+      realManualPercent,
+      realMode,
+      nextWaterHours,
+      nextWaterMins,
+      reduceHours,
+      reduceMins,
+      currentHour,
+      currentMinute,
+      remainingHours,
+      remainingMins,
+      plantCropKey,
+      plantFriendCount,
+      plantWaitMode,
+      plantManualPercent,
+      selectedCropId,
+      amount,
+      stallLevel,
+      merchantMultiplier,
+      baijiaBonus,
+      proficiencyLevel,
+    }
+
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings))
+  }, [
+    realCropKey,
+    realFriendCount,
+    realWaitMode,
+    realManualPercent,
+    realMode,
+    nextWaterHours,
+    nextWaterMins,
+    reduceHours,
+    reduceMins,
+    currentHour,
+    currentMinute,
+    remainingHours,
+    remainingMins,
+    plantCropKey,
+    plantFriendCount,
+    plantWaitMode,
+    plantManualPercent,
+    selectedCropId,
+    amount,
+    stallLevel,
+    merchantMultiplier,
+    baijiaBonus,
+    proficiencyLevel,
+    settingsReady,
+  ])
 
   const reminderCandidates = useMemo(() => {
     const realCandidates: ReminderCandidate[] = []
@@ -991,7 +1206,7 @@ export default function CropCalculator() {
 
     schedulerRef.current = setTimeout(() => {
       const permission = getReminderPermission()
-      const title = `${nextReminder.cropName}需要${nextReminder.action}`
+      const title = `${formatReminderCropName(nextReminder.cropName)}需要${nextReminder.action}`
       if (permission === 'granted') {
         const notification = new Notification(title, { body: '提醒时间到了' })
         notification.onclick = () => {
@@ -1153,18 +1368,27 @@ export default function CropCalculator() {
   }
   const hasTimelineCandidates = (timelineId: TimelineKind) => getTimelineCandidates(timelineId).some(candidate => !candidate.disabled)
   const hasAllCandidates = reminderCandidates.some(candidate => !candidate.disabled)
-  const openReminderPanel = (candidate: ReminderCandidate, rect: DOMRect) => {
-    if (candidate.disabled) {
+
+  const closeReminderPanel = () => {
+    if (!activeReminderCandidateId) return
+    setIsReminderPanelClosing(true)
+    window.setTimeout(() => {
       setActiveReminderCandidateId(null)
       setReminderPanelPosition(null)
+      setIsReminderPanelClosing(false)
+    }, 320)
+  }
+
+  const openReminderPanel = (candidate: ReminderCandidate, rect: DOMRect) => {
+    if (candidate.disabled) {
+      closeReminderPanel()
       setAttentionEventId(candidate.eventId)
       setTimeout(() => setAttentionEventId(current => current === candidate.eventId ? null : current), 1700)
       return
     }
 
     if (activeReminderCandidateId === candidate.id) {
-      setActiveReminderCandidateId(null)
-      setReminderPanelPosition(null)
+      closeReminderPanel()
       return
     }
 
@@ -1195,6 +1419,7 @@ export default function CropCalculator() {
       : Math.max(16, Math.min(rect.bottom + gap, viewportHeight - panelHeight - 16))
 
     setActiveReminderCandidateId(candidate.id)
+    setIsReminderPanelClosing(false)
     setReminderPanelPosition({ top: viewportTop + scrollY, left: viewportLeft + scrollX })
   }
 
@@ -1207,20 +1432,21 @@ export default function CropCalculator() {
 
     return (
       <div
+        key={activeReminderCandidate.id}
         onClick={(event) => event.stopPropagation()}
-        className="absolute z-40 w-96 rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur"
+        className={`absolute z-40 w-96 rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur ${isReminderPanelClosing ? 'reminder-panel-exit' : 'reminder-panel-enter'}`}
         style={{ top: position.top, left: position.left }}
       >
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
-            <div className="text-sm font-bold text-white">{activeReminderCandidate.cropName} · {activeReminderCandidate.action}</div>
+            <div className="text-sm font-bold text-white">{formatReminderCropName(activeReminderCandidate.cropName)} · {activeReminderCandidate.action}</div>
             <div className="mt-1 text-[12px] text-slate-400">{timelineName}时间轴</div>
           </div>
           <button
             type="button"
-            onClick={() => {
-              setActiveReminderCandidateId(null)
-              setReminderPanelPosition(null)
+            onClick={(event) => {
+              event.stopPropagation()
+              closeReminderPanel()
             }}
             className="rounded-md px-2 py-1 text-[12px] text-slate-400 transition hover:bg-slate-800 hover:text-white"
           >
@@ -1444,11 +1670,41 @@ export default function CropCalculator() {
             box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.7);
           }
         }
+        .reminder-panel-enter {
+          animation: reminder-panel-enter 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+          transform-origin: top center;
+        }
+        .reminder-panel-exit {
+          animation: reminder-panel-exit 0.32s ease-in both;
+          transform-origin: top center;
+          pointer-events: none;
+        }
+        @keyframes reminder-panel-enter {
+          0% {
+            opacity: 0;
+            transform: translateY(10px) scale(0.96);
+            filter: blur(2px);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            filter: blur(0);
+          }
+        }
+        @keyframes reminder-panel-exit {
+          0% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            filter: blur(0);
+          }
+          100% {
+            opacity: 0;
+            transform: translateY(6px) scale(0.97);
+            filter: blur(1px);
+          }
+        }
       `}</style>
-      <div className="space-y-6" onClick={() => {
-        setActiveReminderCandidateId(null)
-        setReminderPanelPosition(null)
-      }}>
+      <div className="space-y-6" onClick={closeReminderPanel}>
         {renderReminderPanel()}
         {hoverHint && (
           <div
