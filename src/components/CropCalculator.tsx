@@ -82,13 +82,13 @@ interface AppAlert {
   eventId?: string
 }
 
-interface ReminderPanelPosition {
+interface HoverHint {
+  text: string
   top: number
   left: number
 }
 
-interface HoverHint {
-  text: string
+interface ReminderPanelPosition {
   top: number
   left: number
 }
@@ -222,6 +222,40 @@ function getCropRuleName(key: string) {
 
 function formatReminderCropName(cropName: string) {
   return `当前${cropName}作物`
+}
+
+function getNotificationStatusView(permission: NotifierPermission) {
+  const base = 'reminder-status rounded-lg border px-3 py-2 text-[12px] leading-5 transition-all duration-300'
+  if (permission === 'granted') {
+    return {
+      text: '浏览器通知已开启，到点后会自动提醒。',
+      className: `${base} reminder-status-granted`,
+      badge: '已授权',
+      accent: '已进入通知状态',
+    }
+  }
+  if (permission === 'denied') {
+    return {
+      text: '未授权，改用页面内提醒。',
+      className: `${base} reminder-status-denied`,
+      badge: '未授权',
+      accent: '到点后会高亮对应时间轴',
+    }
+  }
+  if (permission === 'unsupported') {
+    return {
+      text: '浏览器不支持通知。',
+      className: `${base} reminder-status-denied`,
+      badge: '不支持',
+      accent: '到点后会使用页面内提醒',
+    }
+  }
+  return {
+    text: '首次开启提醒时会请求浏览器通知权限。',
+    className: `${base} reminder-status-pending`,
+    badge: '待授权',
+    accent: '点击后请求权限',
+  }
 }
 
 function buildRealEventId(index: number, event: RealEvent) {
@@ -912,10 +946,12 @@ export default function CropCalculator() {
   const [isReminderPanelClosing, setIsReminderPanelClosing] = useState(false)
   const [hoverHint, setHoverHint] = useState<HoverHint | null>(null)
   const [attentionEventId, setAttentionEventId] = useState<string | null>(null)
+  const [shouldPulseNotificationStatus, setShouldPulseNotificationStatus] = useState(false)
   const [settingsReady, setSettingsReady] = useState(false)
   const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const alertRef = useRef(0)
   const hasRestoredSettingsRef = useRef(false)
+  const hasPulsedNotificationStatusRef = useRef(false)
 
   const realRule = useMemo(() => getRuleByKey(realCropKey)!, [realCropKey])
   const totalMaturityMinutes = realRule.totalMinutes
@@ -1392,35 +1428,43 @@ export default function CropCalculator() {
       return
     }
 
-    const panelWidth = 384
-    const panelHeight = 250
+    const panelWidth = 420
+    const panelHeight = 340
     const gap = 12
     const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth
     const viewportHeight = typeof window === 'undefined' ? 720 : window.innerHeight
     const scrollX = typeof window === 'undefined' ? 0 : window.scrollX
     const scrollY = typeof window === 'undefined' ? 0 : window.scrollY
-    const preferRight = candidate.timelineId === 'real'
-    const fitsRight = rect.right + gap + panelWidth + 16 <= viewportWidth
+    const minLeft = 16
+    const maxLeft = viewportWidth - panelWidth - 16
+    const fitsRight = rect.right + gap + panelWidth <= viewportWidth - 16
     const fitsLeft = rect.left - gap - panelWidth >= 16
+    const preferRight = candidate.timelineId === 'real'
     const viewportLeft = preferRight
       ? fitsRight
         ? rect.right + gap
         : fitsLeft
           ? rect.left - gap - panelWidth
-          : Math.max(16, Math.min(rect.left, viewportWidth - panelWidth - 16))
+          : Math.max(minLeft, Math.min(rect.right + gap, maxLeft))
       : fitsLeft
         ? rect.left - gap - panelWidth
         : fitsRight
           ? rect.right + gap
-          : Math.max(16, Math.min(rect.left, viewportWidth - panelWidth - 16))
-    const openedSide = viewportLeft < rect.left ? 'left' : 'right'
-    const viewportTop = openedSide === 'right' || openedSide === 'left'
-      ? Math.max(16, Math.min(rect.top, viewportHeight - panelHeight - 16))
-      : Math.max(16, Math.min(rect.bottom + gap, viewportHeight - panelHeight - 16))
+          : Math.max(minLeft, Math.min(rect.left - gap - panelWidth, maxLeft))
+    const spaceBelow = viewportHeight - rect.top - 16
+    const spaceAbove = rect.bottom - 16
+    const opensDown = spaceBelow >= panelHeight || spaceBelow >= spaceAbove
+    const anchoredTop = opensDown ? rect.top : rect.bottom - panelHeight
+    const viewportTop = Math.max(16, Math.min(anchoredTop, viewportHeight - panelHeight - 16))
 
     setActiveReminderCandidateId(candidate.id)
     setIsReminderPanelClosing(false)
     setReminderPanelPosition({ top: viewportTop + scrollY, left: viewportLeft + scrollX })
+    if (!hasPulsedNotificationStatusRef.current) {
+      hasPulsedNotificationStatusRef.current = true
+      setShouldPulseNotificationStatus(true)
+      window.setTimeout(() => setShouldPulseNotificationStatus(false), 1100)
+    }
   }
 
   const renderReminderPanel = () => {
@@ -1428,13 +1472,14 @@ export default function CropCalculator() {
     const currentReminder = reminderMap[activeReminderCandidate.id]
     const timelineName = activeReminderCandidate.timelineId === 'real' ? '实时计算' : '种植日程'
     const timelineFullySelected = isTimelineFullySelected(activeReminderCandidate.timelineId)
+    const notificationStatus = getNotificationStatusView(notificationPermission)
     const position = reminderPanelPosition ?? { top: 0, left: 0 }
 
     return (
       <div
         key={activeReminderCandidate.id}
         onClick={(event) => event.stopPropagation()}
-        className={`absolute z-40 w-96 rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur ${isReminderPanelClosing ? 'reminder-panel-exit' : 'reminder-panel-enter'}`}
+        className={`absolute z-40 w-[min(420px,calc(100vw-24px))] rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur ${isReminderPanelClosing ? 'reminder-panel-exit' : 'reminder-panel-enter'}`}
         style={{ top: position.top, left: position.left }}
       >
         <div className="mb-3 flex items-start justify-between gap-3">
@@ -1538,14 +1583,20 @@ export default function CropCalculator() {
           </button>
         </div>
 
-        <div className="mt-3 rounded-lg border border-slate-700/70 bg-slate-900/70 px-3 py-2 text-[12px] text-slate-400">
-          {notificationPermission === 'granted'
-            ? '浏览器通知已开启，到点后会自动提醒。'
-            : notificationPermission === 'denied'
-              ? '未获得通知权限，到点使用页面内提醒和高亮。'
-              : notificationPermission === 'unsupported'
-                ? '当前浏览器不支持通知，到点使用页面内提醒和高亮。'
-                : '首次开启提醒时会请求浏览器通知权限。'}
+        <div
+          key={`${notificationPermission}-${shouldPulseNotificationStatus ? 'pulse' : 'steady'}`}
+          className={`${notificationStatus.className} ${shouldPulseNotificationStatus ? 'reminder-status-pulse' : ''} mt-3`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="reminder-status-dot shrink-0" />
+              <span className="min-w-0 font-semibold">{notificationStatus.text}</span>
+            </div>
+            <span className="reminder-status-badge shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold">
+              {notificationStatus.badge}
+            </span>
+          </div>
+          <div className="mt-1 pl-5 text-[11px] font-medium opacity-80">{notificationStatus.accent}</div>
         </div>
       </div>
     )
@@ -1678,6 +1729,82 @@ export default function CropCalculator() {
           animation: reminder-panel-exit 0.32s ease-in both;
           transform-origin: top center;
           pointer-events: none;
+        }
+        .reminder-status {
+          position: relative;
+          overflow: hidden;
+        }
+        .reminder-status::before {
+          content: '';
+          position: absolute;
+          inset: 0;
+          opacity: 0;
+          pointer-events: none;
+        }
+        .reminder-status-dot {
+          width: 0.55rem;
+          height: 0.55rem;
+          border-radius: 9999px;
+          box-shadow: 0 0 14px currentColor;
+        }
+        .reminder-status-granted {
+          color: rgb(187, 247, 208);
+          border-color: rgba(52, 211, 153, 0.58);
+          background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(20, 184, 166, 0.11));
+          box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.16), 0 12px 26px rgba(16, 185, 129, 0.12);
+        }
+        .reminder-status-granted .reminder-status-dot {
+          background: rgb(52, 211, 153);
+          color: rgb(52, 211, 153);
+        }
+        .reminder-status-granted .reminder-status-badge {
+          background: rgba(16, 185, 129, 0.22);
+          color: rgb(220, 252, 231);
+        }
+        .reminder-status-pending {
+          color: rgb(254, 240, 138);
+          border-color: rgba(250, 204, 21, 0.55);
+          background: linear-gradient(135deg, rgba(234, 179, 8, 0.22), rgba(20, 184, 166, 0.08));
+          box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.13), 0 12px 26px rgba(234, 179, 8, 0.1);
+        }
+        .reminder-status-pending .reminder-status-dot {
+          background: rgb(250, 204, 21);
+          color: rgb(250, 204, 21);
+        }
+        .reminder-status-pending .reminder-status-badge {
+          background: rgba(234, 179, 8, 0.22);
+          color: rgb(254, 249, 195);
+        }
+        .reminder-status-denied {
+          color: rgb(254, 202, 202);
+          border-color: rgba(248, 113, 113, 0.68);
+          background: linear-gradient(135deg, rgba(239, 68, 68, 0.24), rgba(245, 158, 11, 0.1));
+          box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.2), 0 12px 26px rgba(239, 68, 68, 0.14);
+        }
+        .reminder-status-denied .reminder-status-dot {
+          background: rgb(248, 113, 113);
+          color: rgb(248, 113, 113);
+        }
+        .reminder-status-denied .reminder-status-badge {
+          background: rgba(239, 68, 68, 0.24);
+          color: rgb(254, 226, 226);
+        }
+        .reminder-status-pulse {
+          animation: reminder-status-pulse 1.05s ease-out both;
+        }
+        @keyframes reminder-status-pulse {
+          0%, 100% {
+            transform: translateZ(0) scale(1);
+          }
+          12%, 44%, 76% {
+            transform: translateZ(0) scale(1.022);
+            filter: brightness(1.7) saturate(1.35);
+            box-shadow: 0 0 0 2px currentColor, 0 0 34px currentColor;
+          }
+          24%, 60% {
+            transform: translateZ(0) scale(1);
+            filter: brightness(1.05) saturate(1.05);
+          }
         }
         @keyframes reminder-panel-enter {
           0% {
