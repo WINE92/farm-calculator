@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react'
 import LiveTimer from './LiveTimer'
 import CustomSelect from './CustomSelect'
 import CustomRange from './CustomRange'
@@ -52,6 +52,77 @@ interface PlantEvent {
 type BaseWaitMode = 'min' | 'best' | 'manual'
 type RealWaitMode = 'fastest' | BaseWaitMode
 type PlantWaitMode = BaseWaitMode | 'two'
+type TimelineKind = 'real' | 'plant'
+type NotifierPermission = NotificationPermission | 'unsupported'
+
+interface TimelineReminder {
+  id: string
+  timelineId: TimelineKind
+  eventId: string
+  cropName: string
+  action: string
+  targetTime: number
+  leadMinutes: number
+  remindAt: number
+}
+
+interface ReminderCandidate {
+  id: string
+  timelineId: TimelineKind
+  eventId: string
+  cropName: string
+  action: string
+  targetTime: number
+  disabled: boolean
+}
+
+interface AppAlert {
+  id: number
+  message: string
+  eventId?: string
+}
+
+interface ReminderPanelPosition {
+  top: number
+  left: number
+}
+
+interface HoverHint {
+  text: string
+  top: number
+  left: number
+}
+
+const REMINDER_STORAGE_KEY = 'farm-calculator-reminders'
+const REMINDER_MIN_LEAD = 0
+const REMINDER_MAX_LEAD = 10
+
+function clampReminderLead(value: number) {
+  if (!Number.isFinite(value)) return REMINDER_MIN_LEAD
+  return Math.min(REMINDER_MAX_LEAD, Math.max(REMINDER_MIN_LEAD, Math.floor(value)))
+}
+
+function clampEarlyReminderLead(value: number) {
+  if (!Number.isFinite(value)) return 1
+  return Math.min(REMINDER_MAX_LEAD, Math.max(1, Math.floor(value)))
+}
+
+function getReminderPermission(): NotifierPermission {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
+  return Notification.permission
+}
+
+function getCropRuleName(key: string) {
+  return getRuleByKey(key)?.name ?? '作物'
+}
+
+function buildRealEventId(index: number, event: RealEvent) {
+  return `real-${index}-${event.type}-${Math.round(event.timeOffsetMinutes)}`
+}
+
+function buildPlantEventId(index: number, event: PlantEvent) {
+  return `plant-${index}-${event.type}-${Math.round(event.timeOffsetHours * 60)}`
+}
 
 function simulatePlantSchedule(
   totalMaturityHours: number,
@@ -497,7 +568,29 @@ const plantWaitOptions = [
   { value: 'manual', label: '手动设置' },
 ]
 
-function TimelineCardPlant({ event, index, totalEvents }: { event: PlantEvent; index: number; totalEvents: number }) {
+function TimelineCardPlant({
+  event,
+  index,
+  totalEvents,
+  reminderCandidate,
+  hasReminder,
+  active,
+  highlighted,
+  attention,
+  onOpenReminderPanel,
+  onHoverHint,
+}: {
+  event: PlantEvent
+  index: number
+  totalEvents: number
+  reminderCandidate?: ReminderCandidate
+  hasReminder?: boolean
+  active?: boolean
+  highlighted?: boolean
+  attention?: boolean
+  onOpenReminderPanel?: (candidate: ReminderCandidate, rect: DOMRect) => void
+  onHoverHint?: (hint: HoverHint | null) => void
+}) {
   const isLast = index === totalEvents - 1
   let dotColor = "bg-emerald-500"
   let eventIcon = ""
@@ -534,13 +627,32 @@ function TimelineCardPlant({ event, index, totalEvents }: { event: PlantEvent; i
   const timeStr = event.timeOffsetHours === 0 ? "开始" : formatDurationShort(event.timeOffsetHours)
 
   return (
-    <div className="relative flex items-center gap-3 py-1.5 group">
+    <div id={reminderCandidate?.eventId} className="relative flex items-center gap-3 py-1.5 group scroll-mt-24">
       <div className="w-20 text-right text-xs font-mono text-slate-400 shrink-0">{timeStr}</div>
       <div className="relative flex flex-col items-center w-4 shrink-0">
         <div className={`relative z-10 w-2 h-2 rounded-full ${dotColor} ring-1 ring-slate-800`}></div>
         {!isLast && <div className="absolute top-2 bottom-0 w-px bg-slate-600"></div>}
       </div>
-      <div className="flex-1 rounded-lg bg-slate-800/40 hover:bg-slate-800/60 transition-all duration-200 hover:scale-[1.01] p-2">
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation()
+          if (reminderCandidate) {
+            onOpenReminderPanel?.(reminderCandidate, event.currentTarget.getBoundingClientRect())
+          }
+        }}
+        onMouseMove={(event) => {
+          if (!reminderCandidate) return
+          onHoverHint?.({
+            text: reminderCandidate.disabled ? '当前无需提醒' : '点击设置提醒',
+            top: event.clientY + window.scrollY + 14,
+            left: event.clientX + window.scrollX + 14,
+          })
+        }}
+        onMouseLeave={() => onHoverHint?.(null)}
+        disabled={!reminderCandidate}
+        className={`relative flex-1 rounded-lg p-2 text-left transition-all duration-200 hover:scale-[1.01] disabled:cursor-default ${attention ? 'animate-[reminder-attention_0.8s_ease-in-out_2]' : ''} ${highlighted ? 'bg-amber-500/20 ring-1 ring-amber-400' : active ? 'bg-emerald-500/10 ring-1 ring-emerald-400/60' : hasReminder ? 'bg-emerald-500/10 ring-1 ring-emerald-400/50 hover:bg-emerald-500/15' : 'bg-slate-800/40 hover:bg-slate-800/60'}`}
+      >
         <div className="flex items-center justify-between flex-wrap gap-x-2 text-xs">
           <div className="flex items-center flex-wrap gap-x-2">
             <span className="font-medium text-white">{eventIcon} {eventLabel}</span>
@@ -550,12 +662,38 @@ function TimelineCardPlant({ event, index, totalEvents }: { event: PlantEvent; i
             <span className="text-slate-400 ml-auto">剩余 {formatDurationShort(event.remainingHours)}</span>
           )}
         </div>
-      </div>
+      </button>
     </div>
   )
 }
 
-function TimelineCardReal({ event, index, totalEvents, currentHour, currentMinute }: { event: RealEvent; index: number; totalEvents: number; currentHour: number; currentMinute: number }) {
+function TimelineCardReal({
+  event,
+  index,
+  totalEvents,
+  currentHour,
+  currentMinute,
+  reminderCandidate,
+  hasReminder,
+  active,
+  highlighted,
+  attention,
+  onOpenReminderPanel,
+  onHoverHint,
+}: {
+  event: RealEvent
+  index: number
+  totalEvents: number
+  currentHour: number
+  currentMinute: number
+  reminderCandidate?: ReminderCandidate
+  hasReminder?: boolean
+  active?: boolean
+  highlighted?: boolean
+  attention?: boolean
+  onOpenReminderPanel?: (candidate: ReminderCandidate, rect: DOMRect) => void
+  onHoverHint?: (hint: HoverHint | null) => void
+}) {
   const isLast = index === totalEvents - 1
   let dotColor = "bg-blue-500"
   let eventIcon = ""
@@ -589,13 +727,32 @@ function TimelineCardReal({ event, index, totalEvents, currentHour, currentMinut
   }
 
   return (
-    <div className="relative flex items-center gap-3 py-1.5 group">
+    <div id={reminderCandidate?.eventId} className="relative flex items-center gap-3 py-1.5 group scroll-mt-24">
       <div className="w-24 text-right text-xs font-mono text-slate-400 shrink-0">{absoluteTime}</div>
       <div className="relative flex flex-col items-center w-4 shrink-0">
         <div className={`relative z-10 w-2 h-2 rounded-full ${dotColor} ring-1 ring-slate-800`}></div>
         {!isLast && <div className="absolute top-2 bottom-0 w-px bg-slate-600"></div>}
       </div>
-      <div className="flex-1 rounded-lg bg-slate-800/40 hover:bg-slate-800/60 transition-all duration-200 hover:scale-[1.01] p-2">
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation()
+          if (reminderCandidate) {
+            onOpenReminderPanel?.(reminderCandidate, event.currentTarget.getBoundingClientRect())
+          }
+        }}
+        onMouseMove={(event) => {
+          if (!reminderCandidate) return
+          onHoverHint?.({
+            text: reminderCandidate.disabled ? '当前无需提醒' : '点击设置提醒',
+            top: event.clientY + window.scrollY + 14,
+            left: event.clientX + window.scrollX + 14,
+          })
+        }}
+        onMouseLeave={() => onHoverHint?.(null)}
+        disabled={!reminderCandidate}
+        className={`relative flex-1 rounded-lg p-2 text-left transition-all duration-200 hover:scale-[1.01] disabled:cursor-default ${attention ? 'animate-[reminder-attention_0.8s_ease-in-out_2]' : ''} ${highlighted ? 'bg-amber-500/20 ring-1 ring-amber-400' : active ? 'bg-blue-500/10 ring-1 ring-blue-400/60' : hasReminder ? 'bg-blue-500/10 ring-1 ring-blue-400/50 hover:bg-blue-500/15' : 'bg-slate-800/40 hover:bg-slate-800/60'}`}
+      >
         <div className="flex items-center justify-between flex-wrap gap-x-2 text-xs">
           <div className="flex items-center flex-wrap gap-x-2">
             <span className="font-medium text-white">{eventIcon} {eventLabel}</span>
@@ -605,7 +762,7 @@ function TimelineCardReal({ event, index, totalEvents, currentHour, currentMinut
             <span className="text-slate-400 ml-auto">剩余 {formatDurationShort(event.remainingMinutes / 60)}</span>
           )}
         </div>
-      </div>
+      </button>
     </div>
   )
 }
@@ -638,6 +795,16 @@ export default function CropCalculator() {
   const [merchantMultiplier, setMerchantMultiplier] = useState(2)
   const [baijiaBonus, setBaijiaBonus] = useState(true)
   const [proficiencyLevel, setProficiencyLevel] = useState(10)
+  const [reminderLeadMinutes, setReminderLeadMinutes] = useState(0)
+  const [reminderMap, setReminderMap] = useState<Record<string, TimelineReminder>>({})
+  const [alertMessage, setAlertMessage] = useState<AppAlert | null>(null)
+  const [notificationPermission, setNotificationPermission] = useState<NotifierPermission>('unsupported')
+  const [activeReminderCandidateId, setActiveReminderCandidateId] = useState<string | null>(null)
+  const [reminderPanelPosition, setReminderPanelPosition] = useState<ReminderPanelPosition | null>(null)
+  const [hoverHint, setHoverHint] = useState<HoverHint | null>(null)
+  const [attentionEventId, setAttentionEventId] = useState<string | null>(null)
+  const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const alertRef = useRef(0)
 
   const realRule = useMemo(() => getRuleByKey(realCropKey)!, [realCropKey])
   const totalMaturityMinutes = realRule.totalMinutes
@@ -713,21 +880,500 @@ export default function CropCalculator() {
   const ruleOptions = farmRules.map(rule => ({ value: rule.key, label: rule.name }))
   const cropOptions = cropPrices.map(crop => ({ value: crop.id, label: crop.name }))
 
+  const showAppAlert = useCallback((message: string, eventId?: string) => {
+    alertRef.current += 1
+    setAlertMessage({ id: alertRef.current, message, eventId })
+  }, [])
+
+  useEffect(() => {
+    setNotificationPermission(getReminderPermission())
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const stored = window.localStorage.getItem(REMINDER_STORAGE_KEY)
+    if (!stored) return
+    try {
+      const parsed = JSON.parse(stored) as TimelineReminder[]
+      const now = Date.now()
+      const restored = parsed.filter(item => item.remindAt > now)
+      const nextMap: Record<string, TimelineReminder> = {}
+      restored.forEach(item => {
+        nextMap[item.id] = item
+      })
+      setReminderMap(nextMap)
+      if (restored.length !== parsed.length) {
+        window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(restored))
+      }
+    } catch {
+      window.localStorage.removeItem(REMINDER_STORAGE_KEY)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const values = Object.values(reminderMap).filter(item => item.remindAt > Date.now())
+    window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(values))
+  }, [reminderMap])
+
+  const reminderCandidates = useMemo(() => {
+    const realCandidates: ReminderCandidate[] = []
+    const realCropName = getCropRuleName(realCropKey)
+    if (realTimeSimulation) {
+      realTimeSimulation.events.forEach((event, index) => {
+        const eventId = buildRealEventId(index, event)
+        const targetTime = event.timeOffsetMinutes
+        const remindAt = Date.now() + (targetTime - reminderLeadMinutes) * 60 * 1000
+        realCandidates.push({
+          id: `real-${eventId}`,
+          timelineId: 'real',
+          eventId,
+          cropName: realCropName,
+          action: event.type === 'water' ? '浇水' : event.type === 'harvest' ? '收获' : '操作',
+          targetTime,
+          disabled: remindAt <= Date.now(),
+        })
+      })
+    }
+
+    const plantCandidates: ReminderCandidate[] = []
+    const plantCropName = getCropRuleName(plantCropKey)
+    plantSchedule.events.forEach((event, index) => {
+      const eventId = buildPlantEventId(index, event)
+      const targetTime = event.timeOffsetHours * 60
+      const remindAt = Date.now() + (targetTime - reminderLeadMinutes) * 60 * 1000
+      plantCandidates.push({
+        id: `plant-${eventId}`,
+        timelineId: 'plant',
+        eventId,
+        cropName: plantCropName,
+        action: event.type === 'water' ? '浇水' : event.type === 'friend' ? '协助浇水' : event.type === 'harvest' ? '收获' : '操作',
+        targetTime,
+        disabled: event.type === 'plant' || remindAt <= Date.now(),
+      })
+    })
+
+    return [...realCandidates, ...plantCandidates]
+  }, [realTimeSimulation, plantSchedule.events, realCropKey, plantCropKey, reminderLeadMinutes])
+
+  const reminderByEventId = useMemo(() => {
+    const map = new Map<string, TimelineReminder>()
+    Object.values(reminderMap).forEach(item => {
+      map.set(item.eventId, item)
+    })
+    return map
+  }, [reminderMap])
+
+  const selectedReminderCount = useMemo(() => Object.keys(reminderMap).length, [reminderMap])
+  const activeReminderCandidate = useMemo(
+    () => reminderCandidates.find(candidate => candidate.id === activeReminderCandidateId) ?? null,
+    [activeReminderCandidateId, reminderCandidates]
+  )
+
+  useEffect(() => {
+    const activeReminders = Object.values(reminderMap)
+      .sort((a, b) => a.remindAt - b.remindAt)
+
+    if (!activeReminders.length) {
+      if (schedulerRef.current) {
+        clearTimeout(schedulerRef.current)
+        schedulerRef.current = null
+      }
+      return
+    }
+
+    const nextReminder = activeReminders[0]
+    const delay = Math.max(0, nextReminder.remindAt - Date.now())
+
+    if (schedulerRef.current) {
+      clearTimeout(schedulerRef.current)
+    }
+
+    schedulerRef.current = setTimeout(() => {
+      const permission = getReminderPermission()
+      const title = `${nextReminder.cropName}需要${nextReminder.action}`
+      if (permission === 'granted') {
+        const notification = new Notification(title, { body: '提醒时间到了' })
+        notification.onclick = () => {
+          window.focus()
+          const target = document.getElementById(nextReminder.eventId)
+          target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          target?.classList.add('ring-2', 'ring-amber-400')
+          setTimeout(() => target?.classList.remove('ring-2', 'ring-amber-400'), 3000)
+        }
+      } else {
+        showAppAlert(title, nextReminder.eventId)
+      }
+      setReminderMap(prev => {
+        const next = { ...prev }
+        delete next[nextReminder.id]
+        return next
+      })
+    }, delay)
+
+    return () => {
+      if (schedulerRef.current) {
+        clearTimeout(schedulerRef.current)
+      }
+    }
+  }, [reminderMap, showAppAlert])
+
+  useEffect(() => {
+    if (!alertMessage?.eventId) return
+    const target = document.getElementById(alertMessage.eventId)
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    target?.classList.add('ring-2', 'ring-amber-400')
+    const timer = setTimeout(() => target?.classList.remove('ring-2', 'ring-amber-400'), 3000)
+    return () => clearTimeout(timer)
+  }, [alertMessage])
+
+  const createReminder = (candidate: ReminderCandidate, leadMinutes = reminderLeadMinutes): TimelineReminder => {
+    const lead = clampReminderLead(leadMinutes)
+    const now = Date.now()
+    const targetTime = now + Math.max(0, candidate.targetTime) * 60 * 1000
+    return {
+      id: candidate.id,
+      timelineId: candidate.timelineId,
+      eventId: candidate.eventId,
+      cropName: candidate.cropName,
+      action: candidate.action,
+      targetTime,
+      leadMinutes: lead,
+      remindAt: targetTime - lead * 60 * 1000,
+    }
+  }
+
+  const requestNotificationPermission = async () => {
+    const permission = getReminderPermission()
+    if (permission !== 'default') {
+      setNotificationPermission(permission)
+      if (permission === 'denied') {
+        showAppAlert('未获得通知权限，只能使用页面内提醒和高亮。')
+      } else if (permission === 'unsupported') {
+        showAppAlert('当前浏览器不支持系统通知，只能使用页面内提醒和高亮。')
+      }
+      return permission
+    }
+
+    const nextPermission = await Notification.requestPermission()
+    setNotificationPermission(nextPermission)
+    if (nextPermission === 'denied') {
+      showAppAlert('未获得通知权限，只能使用页面内提醒和高亮。')
+    }
+    return nextPermission
+  }
+
+  const setReminderForCandidate = async (candidate: ReminderCandidate, checked: boolean) => {
+    if (candidate.disabled) return
+    if (!checked) {
+      setReminderMap(prev => {
+        const next = { ...prev }
+        delete next[candidate.id]
+        return next
+      })
+      return
+    }
+
+    await requestNotificationPermission()
+    const reminder = createReminder(candidate)
+    if (reminder.remindAt <= Date.now()) {
+      showAppAlert('提醒时间已过，请减少提前分钟数或选择更晚的任务。')
+      return
+    }
+    setReminderMap(prev => ({ ...prev, [reminder.id]: reminder }))
+  }
+
+  const setReminderWithLead = async (candidate: ReminderCandidate, leadMinutes: number) => {
+    if (candidate.disabled) return
+    await requestNotificationPermission()
+    const reminder = createReminder(candidate, leadMinutes)
+    if (reminder.remindAt <= Date.now()) {
+      showAppAlert('提醒时间已过，请减少提前分钟数或选择更晚的任务。')
+      return
+    }
+    setReminderMap(prev => ({ ...prev, [reminder.id]: reminder }))
+  }
+
+  const setRemindersForCandidates = async (candidates: ReminderCandidate[], checked: boolean) => {
+    const available = candidates.filter(candidate => !candidate.disabled)
+    if (!available.length) return
+
+    if (!checked) {
+      setReminderMap(prev => {
+        const next = { ...prev }
+        available.forEach(candidate => {
+          delete next[candidate.id]
+        })
+        return next
+      })
+      return
+    }
+
+    await requestNotificationPermission()
+    const now = Date.now()
+    const nextReminders = available
+      .map(candidate => createReminder(candidate))
+      .filter(reminder => reminder.remindAt > now)
+    if (!nextReminders.length) {
+      showAppAlert('当前可选任务的提醒时间都已过，请减少提前分钟数或选择更晚的任务。')
+      return
+    }
+    setReminderMap(prev => {
+      const next = { ...prev }
+      nextReminders.forEach(reminder => {
+        next[reminder.id] = reminder
+      })
+      return next
+    })
+  }
+
+  const handleLeadMinutesChange = (value: number) => {
+    const nextLead = clampReminderLead(value)
+    setReminderLeadMinutes(nextLead)
+    setReminderMap(prev => {
+      const next: Record<string, TimelineReminder> = {}
+      Object.values(prev).forEach(reminder => {
+        const remindAt = reminder.targetTime - nextLead * 60 * 1000
+        if (remindAt > Date.now()) {
+          next[reminder.id] = { ...reminder, leadMinutes: nextLead, remindAt }
+        }
+      })
+      return next
+    })
+  }
+
+  const getTimelineCandidates = (timelineId: TimelineKind) => reminderCandidates.filter(candidate => candidate.timelineId === timelineId)
+  const isTimelineFullySelected = (timelineId: TimelineKind) => {
+    const available = getTimelineCandidates(timelineId).filter(candidate => !candidate.disabled)
+    return available.length > 0 && available.every(candidate => !!reminderMap[candidate.id])
+  }
+  const isAllFullySelected = () => {
+    const available = reminderCandidates.filter(candidate => !candidate.disabled)
+    return available.length > 0 && available.every(candidate => !!reminderMap[candidate.id])
+  }
+  const hasTimelineCandidates = (timelineId: TimelineKind) => getTimelineCandidates(timelineId).some(candidate => !candidate.disabled)
+  const hasAllCandidates = reminderCandidates.some(candidate => !candidate.disabled)
+  const openReminderPanel = (candidate: ReminderCandidate, rect: DOMRect) => {
+    if (candidate.disabled) {
+      setActiveReminderCandidateId(null)
+      setReminderPanelPosition(null)
+      setAttentionEventId(candidate.eventId)
+      setTimeout(() => setAttentionEventId(current => current === candidate.eventId ? null : current), 1700)
+      return
+    }
+
+    if (activeReminderCandidateId === candidate.id) {
+      setActiveReminderCandidateId(null)
+      setReminderPanelPosition(null)
+      return
+    }
+
+    const panelWidth = 384
+    const panelHeight = 250
+    const gap = 12
+    const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth
+    const viewportHeight = typeof window === 'undefined' ? 720 : window.innerHeight
+    const scrollX = typeof window === 'undefined' ? 0 : window.scrollX
+    const scrollY = typeof window === 'undefined' ? 0 : window.scrollY
+    const preferRight = candidate.timelineId === 'real'
+    const fitsRight = rect.right + gap + panelWidth + 16 <= viewportWidth
+    const fitsLeft = rect.left - gap - panelWidth >= 16
+    const viewportLeft = preferRight
+      ? fitsRight
+        ? rect.right + gap
+        : fitsLeft
+          ? rect.left - gap - panelWidth
+          : Math.max(16, Math.min(rect.left, viewportWidth - panelWidth - 16))
+      : fitsLeft
+        ? rect.left - gap - panelWidth
+        : fitsRight
+          ? rect.right + gap
+          : Math.max(16, Math.min(rect.left, viewportWidth - panelWidth - 16))
+    const openedSide = viewportLeft < rect.left ? 'left' : 'right'
+    const viewportTop = openedSide === 'right' || openedSide === 'left'
+      ? Math.max(16, Math.min(rect.top, viewportHeight - panelHeight - 16))
+      : Math.max(16, Math.min(rect.bottom + gap, viewportHeight - panelHeight - 16))
+
+    setActiveReminderCandidateId(candidate.id)
+    setReminderPanelPosition({ top: viewportTop + scrollY, left: viewportLeft + scrollX })
+  }
+
+  const renderReminderPanel = () => {
+    if (!activeReminderCandidate) return null
+    const currentReminder = reminderMap[activeReminderCandidate.id]
+    const timelineName = activeReminderCandidate.timelineId === 'real' ? '实时计算' : '种植日程'
+    const timelineFullySelected = isTimelineFullySelected(activeReminderCandidate.timelineId)
+    const position = reminderPanelPosition ?? { top: 0, left: 0 }
+
+    return (
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="absolute z-40 w-96 rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur"
+        style={{ top: position.top, left: position.left }}
+      >
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-bold text-white">{activeReminderCandidate.cropName} · {activeReminderCandidate.action}</div>
+            <div className="mt-1 text-[12px] text-slate-400">{timelineName}时间轴</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveReminderCandidateId(null)
+              setReminderPanelPosition(null)
+            }}
+            className="rounded-md px-2 py-1 text-[12px] text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div className={`rounded-lg border px-3 py-2 transition ${currentReminder ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-base font-bold">{currentReminder ? '当前提醒已开启' : '开启当前提醒'}</div>
+              <div className="mt-0.5 text-[11px] text-slate-400">选择通知时间后自动开启</div>
+            </div>
+            {currentReminder && (
+              <button
+                type="button"
+                onClick={() => setReminderForCandidate(activeReminderCandidate, false)}
+                className="rounded-md border border-emerald-400/30 px-2.5 py-1 text-[12px] text-emerald-100 transition hover:bg-emerald-400/10"
+              >
+                取消提醒
+              </button>
+            )}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-[12px] font-semibold text-slate-300">通知时间</span>
+            <button
+              type="button"
+              onClick={() => {
+                handleLeadMinutesChange(0)
+                setReminderWithLead(activeReminderCandidate, 0)
+              }}
+              className={`min-w-[5.5rem] rounded-md px-3 py-1.5 text-center text-[12px] whitespace-nowrap transition ${currentReminder && reminderLeadMinutes === 0 ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+            >
+              到点通知
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextLead = reminderLeadMinutes === 0 ? 1 : reminderLeadMinutes
+                handleLeadMinutesChange(nextLead)
+                setReminderWithLead(activeReminderCandidate, nextLead)
+              }}
+              className={`min-w-[5.5rem] rounded-md px-3 py-1.5 text-center text-[12px] whitespace-nowrap transition ${currentReminder && reminderLeadMinutes > 0 ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+            >
+              提前通知
+            </button>
+            {reminderLeadMinutes > 0 && (
+              <label className="flex flex-nowrap items-center gap-2 text-[12px] text-slate-300">
+                <span className="whitespace-nowrap">提前</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={REMINDER_MAX_LEAD}
+                  step="1"
+                  value={reminderLeadMinutes}
+                  onChange={(event) => {
+                    const nextLead = clampEarlyReminderLead(Number(event.target.value))
+                    handleLeadMinutesChange(nextLead)
+                    if (currentReminder) {
+                      setReminderWithLead(activeReminderCandidate, nextLead)
+                    }
+                  }}
+                  className="w-16 shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-center text-white"
+                />
+                <span className="whitespace-nowrap">分钟</span>
+              </label>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={!hasTimelineCandidates(activeReminderCandidate.timelineId)}
+            onClick={() => setRemindersForCandidates(getTimelineCandidates(activeReminderCandidate.timelineId), !timelineFullySelected)}
+            className="rounded-lg border border-blue-400/30 bg-blue-400/10 px-3 py-2 text-left text-blue-100 transition hover:bg-blue-400/15 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-500"
+          >
+            <div className="font-semibold">{timelineFullySelected ? '取消本时间轴' : '本时间轴全选'}</div>
+            <div className="mt-0.5 text-[11px] text-slate-400">跳过无需提醒项</div>
+          </button>
+          <button
+            type="button"
+            disabled={!hasAllCandidates}
+            onClick={() => setRemindersForCandidates(reminderCandidates, !isAllFullySelected())}
+            className="rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-left text-emerald-100 transition hover:bg-emerald-400/15 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-900 disabled:text-slate-500"
+          >
+            <div className="font-semibold">{isAllFullySelected() ? '取消全部提醒' : '全部时间轴提醒'}</div>
+            <div className="mt-0.5 text-[11px] text-slate-400">当前已开启 {selectedReminderCount} 条</div>
+          </button>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-slate-700/70 bg-slate-900/70 px-3 py-2 text-[12px] text-slate-400">
+          {notificationPermission === 'granted'
+            ? '浏览器通知已开启，到点后会自动提醒。'
+            : notificationPermission === 'denied'
+              ? '未获得通知权限，到点使用页面内提醒和高亮。'
+              : notificationPermission === 'unsupported'
+                ? '当前浏览器不支持通知，到点使用页面内提醒和高亮。'
+                : '首次开启提醒时会请求浏览器通知权限。'}
+        </div>
+      </div>
+    )
+  }
+
   const renderPlantTimeline = () => (
-    <div className="mt-4 max-h-100 overflow-y-auto pr-2 custom-scrollbar">
-      {plantSchedule.events.map((event, idx) => (
-        <TimelineCardPlant key={idx} event={event} index={idx} totalEvents={plantSchedule.events.length} />
-      ))}
+    <div className="mt-4 max-h-100 overflow-y-auto overflow-x-visible pr-2 custom-scrollbar">
+      {plantSchedule.events.map((event, idx) => {
+        const eventId = buildPlantEventId(idx, event)
+        const candidate = reminderCandidates.find(item => item.eventId === eventId)
+        return (
+          <TimelineCardPlant
+            key={idx}
+            event={event}
+            index={idx}
+            totalEvents={plantSchedule.events.length}
+            reminderCandidate={candidate}
+            hasReminder={!!reminderByEventId.get(eventId)}
+            active={activeReminderCandidateId === candidate?.id}
+            highlighted={alertMessage?.eventId === eventId}
+            attention={attentionEventId === eventId}
+            onOpenReminderPanel={openReminderPanel}
+            onHoverHint={setHoverHint}
+          />
+        )
+      })}
     </div>
   )
 
   const renderRealTimeline = () => {
     if (!realTimeSimulation) return null
     return (
-      <div className="mt-4 max-h-45 overflow-y-auto pr-2 custom-scrollbar">
-        {realTimeSimulation.events.map((event, idx) => (
-          <TimelineCardReal key={idx} event={event} index={idx} totalEvents={realTimeSimulation.events.length} currentHour={currentHour} currentMinute={currentMinute} />
-        ))}
+      <div className="mt-4 max-h-45 overflow-y-auto overflow-x-visible pr-2 custom-scrollbar">
+        {realTimeSimulation.events.map((event, idx) => {
+          const eventId = buildRealEventId(idx, event)
+          const candidate = reminderCandidates.find(item => item.eventId === eventId)
+          return (
+            <TimelineCardReal
+              key={idx}
+              event={event}
+              index={idx}
+              totalEvents={realTimeSimulation.events.length}
+              currentHour={currentHour}
+              currentMinute={currentMinute}
+              reminderCandidate={candidate}
+              hasReminder={!!reminderByEventId.get(eventId)}
+              active={activeReminderCandidateId === candidate?.id}
+              highlighted={alertMessage?.eventId === eventId}
+              attention={attentionEventId === eventId}
+              onOpenReminderPanel={openReminderPanel}
+              onHoverHint={setHoverHint}
+            />
+          )
+        })}
       </div>
     )
   }
@@ -788,9 +1434,37 @@ export default function CropCalculator() {
         .input-tooltip-wrapper input {
           width: 100%;
         }
+        @keyframes reminder-attention {
+          0%, 100% {
+            background-color: rgba(30, 41, 59, 0.4);
+            box-shadow: none;
+          }
+          50% {
+            background-color: rgba(245, 158, 11, 0.18);
+            box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.7);
+          }
+        }
       `}</style>
-      <div className="space-y-6">
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+      <div className="space-y-6" onClick={() => {
+        setActiveReminderCandidateId(null)
+        setReminderPanelPosition(null)
+      }}>
+        {renderReminderPanel()}
+        {hoverHint && (
+          <div
+            className="pointer-events-none absolute z-50 rounded-md border border-slate-600 bg-slate-950/95 px-2.5 py-1.5 text-[12px] text-slate-200 shadow-xl shadow-black/30"
+            style={{ top: hoverHint.top, left: hoverHint.left }}
+          >
+            {hoverHint.text}
+          </div>
+        )}
+        {alertMessage && (
+          <div className="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+            <span>{alertMessage.message}</span>
+            <button type="button" onClick={() => setAlertMessage(null)} className="text-xs text-amber-200 hover:text-white">关闭</button>
+          </div>
+        )}
+        <div className="relative grid grid-cols-1 gap-6 xl:grid-cols-2">
           {/* 左侧：实时浇水时间计算 */}
           <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-5">
             <h2 className="text-3xl font-black text-blue-400 mb-1">⏱️ 实时浇水时间计算</h2>
