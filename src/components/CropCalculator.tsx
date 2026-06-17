@@ -948,6 +948,7 @@ export default function CropCalculator() {
   const [attentionEventId, setAttentionEventId] = useState<string | null>(null)
   const [shouldPulseNotificationStatus, setShouldPulseNotificationStatus] = useState(false)
   const [settingsReady, setSettingsReady] = useState(false)
+  const [remindersReady, setRemindersReady] = useState(false)
   const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const alertRef = useRef(0)
   const hasRestoredSettingsRef = useRef(false)
@@ -1086,11 +1087,24 @@ export default function CropCalculator() {
   useEffect(() => {
     if (typeof window === 'undefined') return
     const stored = window.localStorage.getItem(REMINDER_STORAGE_KEY)
-    if (!stored) return
+    if (!stored) {
+      setRemindersReady(true)
+      return
+    }
     try {
       const parsed = JSON.parse(stored) as TimelineReminder[]
       const now = Date.now()
-      const restored = parsed.filter(item => item.remindAt > now)
+      let missedLeadCount = 0
+      let expiredCount = 0
+      const restored = parsed.flatMap(item => {
+        if (item.remindAt > now) return [item]
+        if (item.targetTime > now) {
+          missedLeadCount += 1
+          return [{ ...item, leadMinutes: 0, remindAt: item.targetTime }]
+        }
+        expiredCount += 1
+        return []
+      })
       const nextMap: Record<string, TimelineReminder> = {}
       restored.forEach(item => {
         nextMap[item.id] = item
@@ -1099,16 +1113,28 @@ export default function CropCalculator() {
       if (restored.length !== parsed.length) {
         window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(restored))
       }
+      const restoreMessages = []
+      if (missedLeadCount > 0) {
+        restoreMessages.push(`${missedLeadCount} 条提前提醒已错过，已改为到点提醒`)
+      }
+      if (expiredCount > 0) {
+        restoreMessages.push(`${expiredCount} 条已过期提醒已清理`)
+      }
+      if (restoreMessages.length > 0) {
+        showAppAlert(restoreMessages.join('；'))
+      }
     } catch {
       window.localStorage.removeItem(REMINDER_STORAGE_KEY)
     }
-  }, [])
+    setRemindersReady(true)
+  }, [showAppAlert])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const values = Object.values(reminderMap).filter(item => item.remindAt > Date.now())
+    if (!remindersReady) return
+    const values = Object.values(reminderMap).filter(item => item.targetTime > Date.now())
     window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(values))
-  }, [reminderMap])
+  }, [reminderMap, remindersReady])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !settingsReady) return
@@ -1792,6 +1818,9 @@ export default function CropCalculator() {
         .reminder-status-pulse {
           animation: reminder-status-pulse 1.05s ease-out both;
         }
+        .reminder-alert-toast {
+          animation: reminder-alert-toast 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+        }
         @keyframes reminder-status-pulse {
           0%, 100% {
             transform: translateZ(0) scale(1);
@@ -1804,6 +1833,18 @@ export default function CropCalculator() {
           24%, 60% {
             transform: translateZ(0) scale(1);
             filter: brightness(1.05) saturate(1.05);
+          }
+        }
+        @keyframes reminder-alert-toast {
+          0% {
+            opacity: 0;
+            transform: translateY(-10px) scale(0.97);
+            filter: blur(2px);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            filter: blur(0);
           }
         }
         @keyframes reminder-panel-enter {
@@ -1842,9 +1883,12 @@ export default function CropCalculator() {
           </div>
         )}
         {alertMessage && (
-          <div className="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
-            <span>{alertMessage.message}</span>
-            <button type="button" onClick={() => setAlertMessage(null)} className="text-xs text-amber-200 hover:text-white">关闭</button>
+          <div className="fixed right-5 top-5 z-50 flex max-w-md items-start justify-between gap-4 rounded-xl border border-amber-400/60 bg-slate-950/95 px-4 py-3 text-sm text-amber-50 shadow-2xl shadow-amber-950/40 backdrop-blur reminder-alert-toast">
+            <div className="flex gap-2">
+              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-300 shadow-[0_0_16px_rgba(252,211,77,0.9)]" />
+              <span className="leading-6">{alertMessage.message}</span>
+            </div>
+            <button type="button" onClick={() => setAlertMessage(null)} className="shrink-0 rounded-md px-2 py-1 text-xs text-amber-200 transition hover:bg-amber-400/10 hover:text-white">关闭</button>
           </div>
         )}
         <div className="relative grid grid-cols-1 gap-6 xl:grid-cols-2">
