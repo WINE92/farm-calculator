@@ -9,6 +9,17 @@ import {
   calculateProfit,
   getRuleByKey,
 } from '@/lib/farmCalculator'
+import {
+  cancelRemoteReminders,
+  createRemoteReminders,
+  updateRemoteReminder,
+  type RemoteReminderInput,
+} from '@/lib/reminderApi'
+import {
+  getInstallationId,
+  isRemotePushEnabled,
+  PUSH_STATUS_EVENT,
+} from '@/lib/pushClient'
 
 const cropPrices = [
   { id: 'yanxia', name: '炎霞辣椒', price: 50 },
@@ -16,6 +27,8 @@ const cropPrices = [
   { id: 'yezi', name: '曳紫云棉', price: 80 },
   { id: 'xuri', name: '旭日辣椒', price: 97 },
   { id: 'yansha', name: '胭纱云棉', price: 123 },
+  { id: 'xingye', name: '星夜龙眼', price: 157 },
+  { id: 'dieying', name: '蝶影莲子', price: 184 },
 ]
 
 // ---------- 辅助函数 ----------
@@ -64,6 +77,7 @@ interface TimelineReminder {
   targetTime: number
   leadMinutes: number
   remindAt: number
+  remoteId?: string
 }
 
 interface ReminderCandidate {
@@ -921,8 +935,8 @@ export default function CropCalculator() {
   const [reduceHours, setReduceHours] = useState(0)
   const [reduceMins, setReduceMins] = useState(0)
 
-  const [currentHour, setCurrentHour] = useState(() => new Date().getHours())
-  const [currentMinute, setCurrentMinute] = useState(() => new Date().getMinutes())
+  const [currentHour, setCurrentHour] = useState(0)
+  const [currentMinute, setCurrentMinute] = useState(0)
   const [remainingHours, setRemainingHours] = useState(15)
   const [remainingMins, setRemainingMins] = useState(12)
 
@@ -949,10 +963,12 @@ export default function CropCalculator() {
   const [shouldPulseNotificationStatus, setShouldPulseNotificationStatus] = useState(false)
   const [settingsReady, setSettingsReady] = useState(false)
   const [remindersReady, setRemindersReady] = useState(false)
+  const [remotePushEnabled, setRemotePushEnabled] = useState(false)
   const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const alertRef = useRef(0)
   const hasRestoredSettingsRef = useRef(false)
   const hasPulsedNotificationStatusRef = useRef(false)
+  const remoteMigrationStartedRef = useRef(false)
 
   const realRule = useMemo(() => getRuleByKey(realCropKey)!, [realCropKey])
   const totalMaturityMinutes = realRule.totalMinutes
@@ -1035,6 +1051,10 @@ export default function CropCalculator() {
 
   useEffect(() => {
     setNotificationPermission(getReminderPermission())
+    const updatePushState = () => setRemotePushEnabled(isRemotePushEnabled())
+    updatePushState()
+    window.addEventListener(PUSH_STATUS_EVENT, updatePushState)
+    return () => window.removeEventListener(PUSH_STATUS_EVENT, updatePushState)
   }, [])
 
   useEffect(() => {
@@ -1043,6 +1063,9 @@ export default function CropCalculator() {
 
     const stored = window.localStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!stored) {
+      const now = new Date()
+      setCurrentHour(now.getHours())
+      setCurrentMinute(now.getMinutes())
       setSettingsReady(true)
       return
     }
@@ -1269,7 +1292,9 @@ export default function CropCalculator() {
     schedulerRef.current = setTimeout(() => {
       const permission = getReminderPermission()
       const title = `${formatReminderCropName(nextReminder.cropName)}需要${nextReminder.action}`
-      if (permission === 'granted') {
+      if (remotePushEnabled) {
+        showAppAlert(title, nextReminder.eventId)
+      } else if (permission === 'granted') {
         const notification = new Notification(title, { body: '提醒时间到了' })
         notification.onclick = () => {
           window.focus()
@@ -1293,7 +1318,7 @@ export default function CropCalculator() {
         clearTimeout(schedulerRef.current)
       }
     }
-  }, [reminderMap, showAppAlert])
+  }, [reminderMap, remotePushEnabled, showAppAlert])
 
   useEffect(() => {
     if (!alertMessage?.eventId) return
@@ -1303,6 +1328,19 @@ export default function CropCalculator() {
     const timer = setTimeout(() => target?.classList.remove('ring-2', 'ring-amber-400'), 3000)
     return () => clearTimeout(timer)
   }, [alertMessage])
+
+  useEffect(() => {
+    const eventId = new URLSearchParams(window.location.search).get('eventId')
+    if (!eventId) return
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(eventId)
+      if (!target) return
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      target.classList.add('ring-2', 'ring-amber-400')
+      window.setTimeout(() => target.classList.remove('ring-2', 'ring-amber-400'), 3000)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const createReminder = (candidate: ReminderCandidate, leadMinutes = reminderLeadMinutes): TimelineReminder => {
     const lead = clampReminderLead(leadMinutes)
@@ -1319,6 +1357,63 @@ export default function CropCalculator() {
       remindAt: targetTime - lead * 60 * 1000,
     }
   }
+
+  const toRemoteInput = (reminder: TimelineReminder): RemoteReminderInput => ({
+    timelineId: reminder.timelineId,
+    eventId: reminder.eventId,
+    cropName: reminder.cropName,
+    action: reminder.action,
+    targetTime: new Date(reminder.targetTime).toISOString(),
+    leadMinutes: reminder.leadMinutes,
+    notifyAt: new Date(reminder.remindAt).toISOString(),
+  })
+
+  const saveNewReminders = async (reminders: TimelineReminder[]) => {
+    if (!remotePushEnabled) {
+      setReminderMap(prev => {
+        const next = { ...prev }
+        reminders.forEach(reminder => { next[reminder.id] = reminder })
+        return next
+      })
+      return true
+    }
+    try {
+      const result = await createRemoteReminders(getInstallationId(), reminders.map(toRemoteInput))
+      setReminderMap(prev => {
+        const next = { ...prev }
+        reminders.forEach((reminder, index) => {
+          next[reminder.id] = { ...reminder, remoteId: result.reminders[index].id }
+        })
+        return next
+      })
+      return true
+    } catch (error) {
+      showAppAlert(error instanceof Error ? error.message : '后台提醒创建失败，请稍后重试。')
+      return false
+    }
+  }
+
+  useEffect(() => {
+    if (!remotePushEnabled || !remindersReady || remoteMigrationStartedRef.current) return
+    const localOnly = Object.values(reminderMap).filter(reminder => !reminder.remoteId && reminder.remindAt > Date.now())
+    if (!localOnly.length) return
+    remoteMigrationStartedRef.current = true
+    createRemoteReminders(getInstallationId(), localOnly.map(toRemoteInput))
+      .then(result => {
+        setReminderMap(prev => {
+          const next = { ...prev }
+          localOnly.forEach((reminder, index) => {
+            if (next[reminder.id]) next[reminder.id] = { ...next[reminder.id], remoteId: result.reminders[index].id }
+          })
+          return next
+        })
+        showAppAlert(`${localOnly.length} 条网页提醒已迁移为手机后台提醒。`)
+      })
+      .catch(error => {
+        remoteMigrationStartedRef.current = false
+        showAppAlert(error instanceof Error ? error.message : '现有提醒迁移失败，请稍后重试。')
+      })
+  }, [remotePushEnabled, reminderMap, remindersReady, showAppAlert])
 
   const requestNotificationPermission = async () => {
     const permission = getReminderPermission()
@@ -1343,6 +1438,15 @@ export default function CropCalculator() {
   const setReminderForCandidate = async (candidate: ReminderCandidate, checked: boolean) => {
     if (candidate.disabled) return
     if (!checked) {
+      const existing = reminderMap[candidate.id]
+      if (remotePushEnabled && existing?.remoteId) {
+        try {
+          await cancelRemoteReminders(getInstallationId(), [existing.remoteId])
+        } catch (error) {
+          showAppAlert(error instanceof Error ? error.message : '无法取消后台提醒。')
+          return
+        }
+      }
       setReminderMap(prev => {
         const next = { ...prev }
         delete next[candidate.id]
@@ -1351,24 +1455,37 @@ export default function CropCalculator() {
       return
     }
 
-    await requestNotificationPermission()
+    if (!remotePushEnabled) await requestNotificationPermission()
     const reminder = createReminder(candidate)
     if (reminder.remindAt <= Date.now()) {
       showAppAlert('提醒时间已过，请减少提前分钟数或选择更晚的任务。')
       return
     }
-    setReminderMap(prev => ({ ...prev, [reminder.id]: reminder }))
+    await saveNewReminders([reminder])
   }
 
   const setReminderWithLead = async (candidate: ReminderCandidate, leadMinutes: number) => {
     if (candidate.disabled) return
-    await requestNotificationPermission()
+    if (!remotePushEnabled) await requestNotificationPermission()
     const reminder = createReminder(candidate, leadMinutes)
     if (reminder.remindAt <= Date.now()) {
       showAppAlert('提醒时间已过，请减少提前分钟数或选择更晚的任务。')
       return
     }
-    setReminderMap(prev => ({ ...prev, [reminder.id]: reminder }))
+    const existing = reminderMap[candidate.id]
+    if (remotePushEnabled && existing?.remoteId) {
+      try {
+        await updateRemoteReminder(getInstallationId(), existing.remoteId, {
+          leadMinutes: reminder.leadMinutes,
+          notifyAt: new Date(reminder.remindAt).toISOString(),
+        })
+        setReminderMap(prev => ({ ...prev, [reminder.id]: { ...reminder, remoteId: existing.remoteId } }))
+      } catch (error) {
+        showAppAlert(error instanceof Error ? error.message : '无法修改后台提醒。')
+      }
+      return
+    }
+    await saveNewReminders([reminder])
   }
 
   const setRemindersForCandidates = async (candidates: ReminderCandidate[], checked: boolean) => {
@@ -1376,6 +1493,15 @@ export default function CropCalculator() {
     if (!available.length) return
 
     if (!checked) {
+      const remoteIds = available.map(candidate => reminderMap[candidate.id]?.remoteId).filter((id): id is string => Boolean(id))
+      if (remotePushEnabled && remoteIds.length) {
+        try {
+          await cancelRemoteReminders(getInstallationId(), remoteIds)
+        } catch (error) {
+          showAppAlert(error instanceof Error ? error.message : '无法取消后台提醒。')
+          return
+        }
+      }
       setReminderMap(prev => {
         const next = { ...prev }
         available.forEach(candidate => {
@@ -1386,7 +1512,7 @@ export default function CropCalculator() {
       return
     }
 
-    await requestNotificationPermission()
+    if (!remotePushEnabled) await requestNotificationPermission()
     const now = Date.now()
     const nextReminders = available
       .map(candidate => createReminder(candidate))
@@ -1395,13 +1521,7 @@ export default function CropCalculator() {
       showAppAlert('当前可选任务的提醒时间都已过，请减少提前分钟数或选择更晚的任务。')
       return
     }
-    setReminderMap(prev => {
-      const next = { ...prev }
-      nextReminders.forEach(reminder => {
-        next[reminder.id] = reminder
-      })
-      return next
-    })
+    await saveNewReminders(nextReminders)
   }
 
   const handleLeadMinutesChange = (value: number) => {
@@ -1417,6 +1537,17 @@ export default function CropCalculator() {
       })
       return next
     })
+    if (remotePushEnabled) {
+      const updates = Object.values(reminderMap)
+        .filter(reminder => reminder.remoteId && reminder.targetTime - nextLead * 60 * 1000 > Date.now())
+        .map(reminder => updateRemoteReminder(getInstallationId(), reminder.remoteId!, {
+          leadMinutes: nextLead,
+          notifyAt: new Date(reminder.targetTime - nextLead * 60 * 1000).toISOString(),
+        }))
+      Promise.all(updates).catch(error => {
+        showAppAlert(error instanceof Error ? error.message : '部分后台提醒修改失败。')
+      })
+    }
   }
 
   const getTimelineCandidates = (timelineId: TimelineKind) => reminderCandidates.filter(candidate => candidate.timelineId === timelineId)
@@ -1498,7 +1629,14 @@ export default function CropCalculator() {
     const currentReminder = reminderMap[activeReminderCandidate.id]
     const timelineName = activeReminderCandidate.timelineId === 'real' ? '实时计算' : '种植日程'
     const timelineFullySelected = isTimelineFullySelected(activeReminderCandidate.timelineId)
-    const notificationStatus = getNotificationStatusView(notificationPermission)
+    const notificationStatus = remotePushEnabled
+      ? {
+          text: '手机后台提醒已启用',
+          badge: '服务器推送',
+          accent: '关闭网页后仍会按时发送',
+          className: 'reminder-status reminder-status-granted',
+        }
+      : getNotificationStatusView(notificationPermission)
     const position = reminderPanelPosition ?? { top: 0, left: 0 }
 
     return (
@@ -1610,7 +1748,7 @@ export default function CropCalculator() {
         </div>
 
         <div
-          key={`${notificationPermission}-${shouldPulseNotificationStatus ? 'pulse' : 'steady'}`}
+          key={`${remotePushEnabled}-${notificationPermission}-${shouldPulseNotificationStatus ? 'pulse' : 'steady'}`}
           className={`${notificationStatus.className} ${shouldPulseNotificationStatus ? 'reminder-status-pulse' : ''} mt-3`}
         >
           <div className="flex items-center justify-between gap-3">
