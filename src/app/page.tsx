@@ -1,7 +1,5 @@
 import CropCalculator from '@/components/CropCalculator'
 import MobileWarning from '@/components/MobileWarning'
-import PushReminderSetup from '@/components/PushReminderSetup'
-import PendingRemoteReminders from '@/components/PendingRemoteReminders'
 
 export default function HomePage() {
   return (
@@ -108,8 +106,6 @@ export default function HomePage() {
                 </div>
               </div>
             </div>
-            <PushReminderSetup />
-            <PendingRemoteReminders />
           </div>
         </div>
       </section>

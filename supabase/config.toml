@@ -1,4 +1,0 @@
-project_id = "farm-calculator"
-
-[functions.dispatch-reminders]
-verify_jwt = false
