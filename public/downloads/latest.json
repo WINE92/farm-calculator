@@ -1,0 +1,42 @@
+{
+  "version": "0.1.0",
+  "generatedAt": "2026-07-20T20:29:02.005Z",
+  "platform": "windows-x64",
+  "setup": {
+    "kind": "setup",
+    "name": "FarmCalculator-0.1.0-x64-setup.exe",
+    "path": "/downloads/FarmCalculator-0.1.0-x64-setup.exe",
+    "size": 11017844,
+    "sha256": "aa6a79ff56725e68fe5c8dcfeb0013b41d62b072414e464c6906e2a33c34c1b1"
+  },
+  "portable": {
+    "kind": "portable",
+    "name": "FarmCalculator-0.1.0-x64-portable.exe",
+    "path": "/downloads/FarmCalculator-0.1.0-x64-portable.exe",
+    "size": 19447296,
+    "sha256": "fea5100e52c2c7728cb0a1633c2aeba05fef9d7478dc63b534b209176d1391c7"
+  },
+  "files": [
+    {
+      "kind": "setup",
+      "name": "FarmCalculator-0.1.0-x64-setup.exe",
+      "path": "/downloads/FarmCalculator-0.1.0-x64-setup.exe",
+      "size": 11017844,
+      "sha256": "aa6a79ff56725e68fe5c8dcfeb0013b41d62b072414e464c6906e2a33c34c1b1"
+    },
+    {
+      "kind": "msi",
+      "name": "FarmCalculator-0.1.0-x64.msi",
+      "path": "/downloads/FarmCalculator-0.1.0-x64.msi",
+      "size": 12443648,
+      "sha256": "6f21b36351d6802772e848849d9825060edbd0414538178bf727a0d8c941cbdc"
+    },
+    {
+      "kind": "portable",
+      "name": "FarmCalculator-0.1.0-x64-portable.exe",
+      "path": "/downloads/FarmCalculator-0.1.0-x64-portable.exe",
+      "size": 19447296,
+      "sha256": "fea5100e52c2c7728cb0a1633c2aeba05fef9d7478dc63b534b209176d1391c7"
+    }
+  ]
+}

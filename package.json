@@ -6,9 +6,23 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:reminders": "node --experimental-strip-types --import ./scripts/register-ts-test-loader.mjs --test src/lib/reminders/reminders.test.ts",
+    "dev:desktop": "tauri dev",
+    "build:web": "next build",
+    "build:desktop": "tauri build",
+    "pack:desktop": "tauri build",
+    "dev:electron": "cross-env ELECTRON_START_URL=http://localhost:3000 electron .",
+    "build:electron": "cross-env DESKTOP_BUILD=1 next build && electron-builder --win",
+    "tauri": "tauri",
+    "prepare:downloads": "node scripts/stage-desktop-downloads.mjs",
+    "release:desktop": "npm run build:desktop && npm run prepare:downloads"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-autostart": "^2.5.1",
+    "@tauri-apps/plugin-dialog": "^2.7.2",
+    "@tauri-apps/plugin-notification": "^2.3.3",
     "lucide-react": "^1.16.0",
     "next": "15.5.18",
     "react": "19.1.0",
@@ -17,14 +31,62 @@
   "devDependencies": {
     "@eslint/eslintrc": "^3",
     "@tailwindcss/postcss": "^4.3.0",
+    "@tauri-apps/cli": "^2.11.4",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "autoprefixer": "^10.5.0",
+    "cross-env": "^7.0.3",
+    "electron": "^35.1.2",
+    "electron-builder": "^25.1.8",
     "eslint": "^9",
     "eslint-config-next": "15.5.18",
     "postcss": "^8.5.15",
     "tailwindcss": "^4.3.0",
     "typescript": "^5"
+  },
+  "main": "desktop/main.cjs",
+  "build": {
+    "appId": "com.wine.farmcalculator",
+    "productName": "Farm Calculator",
+    "copyright": "Copyright 2026 WINE",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**/*",
+      "out/**/*",
+      "public/icon-192.png",
+      "public/icon-512.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/icon-512.png",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Farm Calculator"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    }
   }
 }
