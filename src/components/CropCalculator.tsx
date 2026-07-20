@@ -9,6 +9,34 @@ import {
   calculateProfit,
   getRuleByKey,
 } from '@/lib/farmCalculator'
+import {
+  REMINDER_STORAGE_KEY,
+  REMINDER_MAX_LEAD,
+  type TimelineKind,
+  type NotifierPermission,
+  type TimelineReminder,
+  type ReminderCandidate,
+  clampReminderLead,
+  clampEarlyReminderLead,
+  isOffsetPast,
+  formatReminderCropName,
+  formatReminderTitle,
+  createReminderFromCandidate,
+  applyLeadToReminders,
+  restoreReminders,
+  sortRemindersByFireTime,
+  getReminderPermission,
+  getNotificationStatusView,
+  buildIcsCalendar,
+  formatIcsFilename,
+  exportIcsForCalendar,
+  isDesktopApp,
+  getDesktopApi,
+  buildRemindersExport,
+  parseRemindersExport,
+  downloadRemindersJson,
+  formatRemindersJsonFilename,
+} from '@/lib/reminders'
 
 const cropPrices = [
   { id: 'yanxia', name: '炎霞辣椒', price: 50 },
@@ -54,30 +82,6 @@ interface PlantEvent {
 type BaseWaitMode = 'min' | 'best' | 'manual'
 type RealWaitMode = 'fastest' | BaseWaitMode
 type PlantWaitMode = BaseWaitMode | 'two'
-type TimelineKind = 'real' | 'plant'
-type NotifierPermission = NotificationPermission | 'unsupported'
-
-interface TimelineReminder {
-  id: string
-  timelineId: TimelineKind
-  eventId: string
-  cropName: string
-  action: string
-  targetTime: number
-  leadMinutes: number
-  remindAt: number
-}
-
-interface ReminderCandidate {
-  id: string
-  timelineId: TimelineKind
-  eventId: string
-  cropName: string
-  action: string
-  targetTime: number
-  disabled: boolean
-}
-
 interface AppAlert {
   id: number
   message: string
@@ -95,10 +99,7 @@ interface ReminderPanelPosition {
   left: number
 }
 
-const REMINDER_STORAGE_KEY = 'farm-calculator-reminders'
 const SETTINGS_STORAGE_KEY = 'farm-calculator-settings-v1'
-const REMINDER_MIN_LEAD = 0
-const REMINDER_MAX_LEAD = 10
 
 interface CalculatorSettings {
   realCropKey: string
@@ -203,61 +204,8 @@ function parseCalculatorSettings(raw: unknown): CalculatorSettings | null {
   }
 }
 
-function clampReminderLead(value: number) {
-  if (!Number.isFinite(value)) return REMINDER_MIN_LEAD
-  return Math.min(REMINDER_MAX_LEAD, Math.max(REMINDER_MIN_LEAD, Math.floor(value)))
-}
-
-function clampEarlyReminderLead(value: number) {
-  if (!Number.isFinite(value)) return 1
-  return Math.min(REMINDER_MAX_LEAD, Math.max(1, Math.floor(value)))
-}
-
-function getReminderPermission(): NotifierPermission {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
-  return Notification.permission
-}
-
 function getCropRuleName(key: string) {
   return getRuleByKey(key)?.name ?? '作物'
-}
-
-function formatReminderCropName(cropName: string) {
-  return `当前${cropName}作物`
-}
-
-function getNotificationStatusView(permission: NotifierPermission) {
-  const base = 'reminder-status rounded-lg border px-3 py-2 text-[12px] leading-5 transition-all duration-300'
-  if (permission === 'granted') {
-    return {
-      text: '浏览器通知已开启，到点后会自动提醒。',
-      className: `${base} reminder-status-granted`,
-      badge: '已授权',
-      accent: '已进入通知状态',
-    }
-  }
-  if (permission === 'denied') {
-    return {
-      text: '未授权，改用页面内提醒。',
-      className: `${base} reminder-status-denied`,
-      badge: '未授权',
-      accent: '到点后会高亮对应时间轴',
-    }
-  }
-  if (permission === 'unsupported') {
-    return {
-      text: '浏览器不支持通知。',
-      className: `${base} reminder-status-denied`,
-      badge: '不支持',
-      accent: '到点后会使用页面内提醒',
-    }
-  }
-  return {
-    text: '首次开启提醒时会请求浏览器通知权限。',
-    className: `${base} reminder-status-pending`,
-    badge: '待授权',
-    accent: '点击后请求权限',
-  }
 }
 
 function buildRealEventId(index: number, event: RealEvent) {
@@ -951,6 +899,9 @@ export default function CropCalculator() {
   const [shouldPulseNotificationStatus, setShouldPulseNotificationStatus] = useState(false)
   const [settingsReady, setSettingsReady] = useState(false)
   const [remindersReady, setRemindersReady] = useState(false)
+  const [isDesktop, setIsDesktop] = useState(false)
+  const [autostartEnabled, setAutostartEnabled] = useState(false)
+  const desktopSyncSkipRef = useRef(false)
   const schedulerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const alertRef = useRef(0)
   const hasRestoredSettingsRef = useRef(false)
@@ -1036,7 +987,13 @@ export default function CropCalculator() {
   }, [])
 
   useEffect(() => {
+    const desktop = isDesktopApp()
+    setIsDesktop(desktop)
     setNotificationPermission(getReminderPermission())
+    if (!desktop) return
+    const api = getDesktopApi()
+    if (!api) return
+    api.getAutostart().then((result) => setAutostartEnabled(Boolean(result.openAtLogin))).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -1091,30 +1048,17 @@ export default function CropCalculator() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const stored = window.localStorage.getItem(REMINDER_STORAGE_KEY)
-    if (!stored) {
-      setRemindersReady(true)
-      return
-    }
-    try {
-      const parsed = JSON.parse(stored) as TimelineReminder[]
-      const now = Date.now()
-      let missedLeadCount = 0
-      let expiredCount = 0
-      const restored = parsed.flatMap(item => {
-        if (item.remindAt > now) return [item]
-        if (item.targetTime > now) {
-          missedLeadCount += 1
-          return [{ ...item, leadMinutes: 0, remindAt: item.targetTime }]
-        }
-        expiredCount += 1
-        return []
-      })
+    let cancelled = false
+
+    const applyRestored = (parsed: TimelineReminder[]) => {
+      const { restored, missedLeadCount, expiredCount } = restoreReminders(parsed)
       const nextMap: Record<string, TimelineReminder> = {}
       restored.forEach(item => {
         nextMap[item.id] = item
       })
-      setReminderMap(nextMap)
+      if (!cancelled) {
+        setReminderMap(nextMap)
+      }
       if (restored.length !== parsed.length) {
         window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(restored))
       }
@@ -1125,13 +1069,47 @@ export default function CropCalculator() {
       if (expiredCount > 0) {
         restoreMessages.push(`${expiredCount} 条已过期提醒已清理`)
       }
-      if (restoreMessages.length > 0) {
+      if (restoreMessages.length > 0 && !cancelled) {
         showAppAlert(restoreMessages.join('；'))
       }
-    } catch {
-      window.localStorage.removeItem(REMINDER_STORAGE_KEY)
     }
-    setRemindersReady(true)
+
+    const finish = () => {
+      if (!cancelled) setRemindersReady(true)
+    }
+
+    const run = async () => {
+      const stored = window.localStorage.getItem(REMINDER_STORAGE_KEY)
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored) as TimelineReminder[]
+          applyRestored(parsed)
+        } catch {
+          window.localStorage.removeItem(REMINDER_STORAGE_KEY)
+        }
+        finish()
+        return
+      }
+
+      // Desktop may have main-process persistence even when web storage is empty.
+      if (isDesktopApp()) {
+        try {
+          const api = getDesktopApi()
+          const remote = api ? await api.getReminders() : []
+          if (!cancelled && remote.length > 0) {
+            applyRestored(remote)
+          }
+        } catch {
+          // ignore desktop restore failures
+        }
+      }
+      finish()
+    }
+
+    void run()
+    return () => {
+      cancelled = true
+    }
   }, [showAppAlert])
 
   useEffect(() => {
@@ -1140,6 +1118,55 @@ export default function CropCalculator() {
     const values = Object.values(reminderMap).filter(item => item.targetTime > Date.now())
     window.localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(values))
   }, [reminderMap, remindersReady])
+
+  useEffect(() => {
+    if (!isDesktop || !remindersReady) return
+    if (desktopSyncSkipRef.current) {
+      desktopSyncSkipRef.current = false
+      return
+    }
+    const api = getDesktopApi()
+    if (!api) return
+    const values = Object.values(reminderMap).filter(item => item.targetTime > Date.now())
+    api.syncReminders(values).catch(() => {})
+  }, [reminderMap, remindersReady, isDesktop])
+
+  useEffect(() => {
+    if (!isDesktop) return
+    const api = getDesktopApi()
+    if (!api) return
+
+    const unsubFired = api.onReminderFired((reminder) => {
+      desktopSyncSkipRef.current = true
+      setReminderMap(prev => {
+        if (!prev[reminder.id]) return prev
+        const next = { ...prev }
+        delete next[reminder.id]
+        return next
+      })
+      showAppAlert(formatReminderTitle(reminder), reminder.eventId)
+    })
+
+    const unsubFocus = api.onReminderFocus((reminder) => {
+      showAppAlert(formatReminderTitle(reminder), reminder.eventId)
+    })
+
+    const unsubImported = api.onRemindersImported((reminders) => {
+      desktopSyncSkipRef.current = true
+      const nextMap: Record<string, TimelineReminder> = {}
+      reminders.forEach(item => {
+        nextMap[item.id] = item
+      })
+      setReminderMap(nextMap)
+      showAppAlert('已从 JSON 导入 ' + reminders.length + ' 条提醒')
+    })
+
+    return () => {
+      unsubFired()
+      unsubFocus()
+      unsubImported()
+    }
+  }, [isDesktop, showAppAlert])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !settingsReady) return
@@ -1205,7 +1232,6 @@ export default function CropCalculator() {
       realTimeSimulation.events.forEach((event, index) => {
         const eventId = buildRealEventId(index, event)
         const targetTime = event.timeOffsetMinutes
-        const remindAt = Date.now() + (targetTime - reminderLeadMinutes) * 60 * 1000
         realCandidates.push({
           id: `real-${eventId}`,
           timelineId: 'real',
@@ -1213,7 +1239,7 @@ export default function CropCalculator() {
           cropName: realCropName,
           action: event.type === 'water' ? '浇水' : event.type === 'harvest' ? '收获' : '操作',
           targetTime,
-          disabled: remindAt <= Date.now(),
+          disabled: isOffsetPast(targetTime, reminderLeadMinutes),
         })
       })
     }
@@ -1223,7 +1249,6 @@ export default function CropCalculator() {
     plantSchedule.events.forEach((event, index) => {
       const eventId = buildPlantEventId(index, event)
       const targetTime = event.timeOffsetHours * 60
-      const remindAt = Date.now() + (targetTime - reminderLeadMinutes) * 60 * 1000
       plantCandidates.push({
         id: `plant-${eventId}`,
         timelineId: 'plant',
@@ -1231,7 +1256,7 @@ export default function CropCalculator() {
         cropName: plantCropName,
         action: event.type === 'water' ? '浇水' : event.type === 'friend' ? '协助浇水' : event.type === 'harvest' ? '收获' : '操作',
         targetTime,
-        disabled: event.type === 'plant' || remindAt <= Date.now(),
+        disabled: event.type === 'plant' || isOffsetPast(targetTime, reminderLeadMinutes),
       })
     })
 
@@ -1253,8 +1278,16 @@ export default function CropCalculator() {
   )
 
   useEffect(() => {
-    const activeReminders = Object.values(reminderMap)
-      .sort((a, b) => a.remindAt - b.remindAt)
+    // Desktop main process owns scheduling so reminders fire even if UI is hidden.
+    if (isDesktop) {
+      if (schedulerRef.current) {
+        clearTimeout(schedulerRef.current)
+        schedulerRef.current = null
+      }
+      return
+    }
+
+    const activeReminders = sortRemindersByFireTime(Object.values(reminderMap))
 
     if (!activeReminders.length) {
       if (schedulerRef.current) {
@@ -1273,7 +1306,7 @@ export default function CropCalculator() {
 
     schedulerRef.current = setTimeout(() => {
       const permission = getReminderPermission()
-      const title = `${formatReminderCropName(nextReminder.cropName)}需要${nextReminder.action}`
+      const title = formatReminderTitle(nextReminder)
       if (permission === 'granted') {
         const notification = new Notification(title, { body: '提醒时间到了' })
         notification.onclick = () => {
@@ -1298,7 +1331,7 @@ export default function CropCalculator() {
         clearTimeout(schedulerRef.current)
       }
     }
-  }, [reminderMap, showAppAlert])
+  }, [reminderMap, showAppAlert, isDesktop])
 
   useEffect(() => {
     if (!alertMessage?.eventId) return
@@ -1310,22 +1343,108 @@ export default function CropCalculator() {
   }, [alertMessage])
 
   const createReminder = (candidate: ReminderCandidate, leadMinutes = reminderLeadMinutes): TimelineReminder => {
-    const lead = clampReminderLead(leadMinutes)
-    const now = Date.now()
-    const targetTime = now + Math.max(0, candidate.targetTime) * 60 * 1000
-    return {
-      id: candidate.id,
-      timelineId: candidate.timelineId,
-      eventId: candidate.eventId,
-      cropName: candidate.cropName,
-      action: candidate.action,
-      targetTime,
-      leadMinutes: lead,
-      remindAt: targetTime - lead * 60 * 1000,
+    return createReminderFromCandidate(candidate, leadMinutes)
+  }
+
+  const getActiveReminderEvents = () =>
+    Object.values(reminderMap).filter(item => item.targetTime > Date.now())
+
+  const exportRemindersForCalendar = async () => {
+    const events = getActiveReminderEvents()
+    if (!events.length) {
+      showAppAlert('请先勾选至少一条提醒，再下载到日历。')
+      return
+    }
+    // Keep download/share inside the user-gesture turn (no setState before it).
+    const content = buildIcsCalendar(events)
+    const filename = formatIcsFilename()
+    try {
+      const result = await exportIcsForCalendar(filename, content)
+      if (result === 'shared') {
+        showAppAlert(`已调起系统分享（${events.length} 条）。请选择日历或存储。`)
+        return
+      }
+      if (result === 'downloaded') {
+        showAppAlert(`已下载 ${events.length} 条：${filename}。请到下载通知/下载目录，用日历 App 打开。`)
+        return
+      }
+      if (result === 'aborted') return
+      showAppAlert('下载失败，请重试或换用系统浏览器。')
+    } catch {
+      showAppAlert('下载失败，请重试或换用系统浏览器。')
     }
   }
 
+  const exportRemindersAsJson = async () => {
+    const events = Object.values(reminderMap).filter(item => item.targetTime > Date.now())
+    if (!events.length) {
+      showAppAlert('请先勾选至少一条提醒，再导出 JSON。')
+      return
+    }
+    if (isDesktop) {
+      const api = getDesktopApi()
+      const result = await api?.exportRemindersJson()
+      if (!result || result.canceled) return
+      if (!result.ok) {
+        showAppAlert(result.error ? `导出失败：${result.error}` : '导出失败')
+        return
+      }
+      showAppAlert(`已导出 ${result.count ?? events.length} 条提醒 JSON`)
+      return
+    }
+    downloadRemindersJson(formatRemindersJsonFilename(), buildRemindersExport(events))
+    showAppAlert(`已导出 ${events.length} 条提醒 JSON，可导入 Windows 客户端或网页。`)
+  }
+
+  const importRemindersFromJson = async () => {
+    if (isDesktop) {
+      const api = getDesktopApi()
+      const result = await api?.importRemindersJson()
+      if (!result || result.canceled) return
+      if (!result.ok) {
+        showAppAlert(result.error ? `导入失败：${result.error}` : '导入失败')
+        return
+      }
+      return
+    }
+
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'application/json,.json'
+    input.onchange = async () => {
+      const file = input.files?.[0]
+      if (!file) return
+      try {
+        const raw = JSON.parse(await file.text())
+        const reminders = parseRemindersExport(raw)
+        const nextMap: Record<string, TimelineReminder> = {}
+        reminders.forEach(item => {
+          nextMap[item.id] = item
+        })
+        setReminderMap(nextMap)
+        showAppAlert(`已导入 ${reminders.length} 条提醒`)
+      } catch {
+        showAppAlert('JSON 文件无效，请选择本工具导出的提醒文件。')
+      }
+    }
+    input.click()
+  }
+
+  const toggleAutostart = async () => {
+    const api = getDesktopApi()
+    if (!api) return
+    const next = !autostartEnabled
+    const result = await api.setAutostart(next)
+    setAutostartEnabled(Boolean(result.openAtLogin))
+    showAppAlert(result.openAtLogin ? '已开启开机自启（可最小化到托盘）' : '已关闭开机自启')
+  }
+
   const requestNotificationPermission = async () => {
+    if (isDesktop) {
+      setNotificationPermission('granted')
+      return 'granted' as NotifierPermission
+    }
+
     const permission = getReminderPermission()
     if (permission !== 'default') {
       setNotificationPermission(permission)
@@ -1414,11 +1533,8 @@ export default function CropCalculator() {
     setReminderLeadMinutes(nextLead)
     setReminderMap(prev => {
       const next: Record<string, TimelineReminder> = {}
-      Object.values(prev).forEach(reminder => {
-        const remindAt = reminder.targetTime - nextLead * 60 * 1000
-        if (remindAt > Date.now()) {
-          next[reminder.id] = { ...reminder, leadMinutes: nextLead, remindAt }
-        }
+      applyLeadToReminders(Object.values(prev), nextLead).forEach(reminder => {
+        next[reminder.id] = reminder
       })
       return next
     })
@@ -1510,7 +1626,7 @@ export default function CropCalculator() {
       <div
         key={activeReminderCandidate.id}
         onClick={(event) => event.stopPropagation()}
-        className={`absolute z-40 w-[min(420px,calc(100vw-24px))] rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur ${isReminderPanelClosing ? 'reminder-panel-exit' : 'reminder-panel-enter'}`}
+        className={`reminder-panel-float z-50 w-[min(420px,calc(100vw-24px))] rounded-xl border border-slate-600/80 bg-slate-950/95 p-4 text-[13px] leading-relaxed shadow-2xl shadow-black/40 backdrop-blur ${isReminderPanelClosing ? 'reminder-panel-exit' : 'reminder-panel-enter'}`}
         style={{ top: position.top, left: position.left }}
       >
         <div className="mb-3 flex items-start justify-between gap-3">
@@ -1629,6 +1745,84 @@ export default function CropCalculator() {
           </div>
           <div className="mt-1 pl-5 text-[11px] font-medium opacity-80">{notificationStatus.accent}</div>
         </div>
+
+        <div className="mt-3 rounded-lg border border-violet-400/25 bg-violet-400/10 px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 text-[12px] font-semibold text-violet-100">
+              手机日历 · {selectedReminderCount} 条
+            </div>
+            <button
+              type="button"
+              disabled={selectedReminderCount === 0}
+              onClick={() => { void exportRemindersForCalendar() }}
+              className="shrink-0 rounded-md bg-violet-600 px-2.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+            >
+              下载到日历
+            </button>
+          </div>
+          <div className="mt-1 text-[10px] leading-4 text-slate-500">
+            下载后打开系统下载通知/下载目录 → 用日历 App 打开 .ics。
+            <br />
+            微信内请用系统浏览器打开本页。
+          </div>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-sky-400/25 bg-sky-400/10 px-3 py-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold text-sky-100">
+                {isDesktop ? 'Windows 客户端（主路线）' : 'Windows EXE 主路线'}
+              </div>
+              <div className="mt-0.5 text-[11px] leading-4 text-slate-400">
+                {isDesktop
+                  ? '当前已在桌面客户端中运行：关窗后托盘常驻，主进程继续调度提醒。'
+                  : '安装 Windows 客户端后，可关浏览器仍收系统通知。点击页面底部「Windows 客户端」了解下载。'}
+              </div>
+            </div>
+            {isDesktop ? (
+              <button
+                type="button"
+                onClick={() => { void toggleAutostart() }}
+                className={`shrink-0 rounded-md px-3 py-1.5 text-[12px] font-semibold transition ${autostartEnabled ? 'bg-emerald-600 text-white hover:bg-emerald-500' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'}`}
+              >
+                {autostartEnabled ? '自启：开' : '自启：关'}
+              </button>
+            ) : (
+              <a
+                href="#desktop-client"
+                className="shrink-0 rounded-md bg-sky-600 px-3 py-1.5 text-[12px] font-semibold text-white transition hover:bg-sky-500"
+              >
+                查看说明
+              </a>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={selectedReminderCount === 0}
+              onClick={() => { void exportRemindersAsJson() }}
+              className="rounded-md border border-sky-400/30 bg-sky-950/40 px-2.5 py-1 text-[11px] text-sky-100 transition hover:bg-sky-900/50 disabled:cursor-not-allowed disabled:border-slate-700 disabled:text-slate-500"
+            >
+              导出 JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => { void importRemindersFromJson() }}
+              className="rounded-md border border-slate-600 bg-slate-900/60 px-2.5 py-1 text-[11px] text-slate-200 transition hover:bg-slate-800"
+            >
+              导入 JSON
+            </button>
+            {isDesktop && (
+              <button
+                type="button"
+                onClick={() => { void getDesktopApi()?.minimizeToTray() }}
+                className="rounded-md border border-slate-600 bg-slate-900/60 px-2.5 py-1 text-[11px] text-slate-200 transition hover:bg-slate-800"
+              >
+                最小化到托盘
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     )
   }
@@ -1699,7 +1893,8 @@ export default function CropCalculator() {
         .input-tooltip-wrapper {
           position: relative;
           display: inline-block;
-          width: 50%;
+          width: 100%;
+          min-width: 0;
         }
         .input-tooltip-wrapper .tooltip-text {
           visibility: hidden;
@@ -1760,6 +1955,22 @@ export default function CropCalculator() {
           animation: reminder-panel-exit 0.32s ease-in both;
           transform-origin: top center;
           pointer-events: none;
+        }
+        .reminder-panel-float {
+          position: absolute;
+        }
+        @media (max-width: 767px) {
+          .reminder-panel-float {
+            position: fixed !important;
+            top: auto !important;
+            left: 12px !important;
+            right: 12px !important;
+            bottom: max(12px, env(safe-area-inset-bottom)) !important;
+            width: auto !important;
+            max-height: min(75vh, 640px);
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+          }
         }
         .reminder-status {
           position: relative;
@@ -1888,30 +2099,30 @@ export default function CropCalculator() {
           </div>
         )}
         {alertMessage && (
-          <div className="fixed right-5 top-5 z-50 flex max-w-md items-start justify-between gap-4 rounded-xl border border-amber-400/60 bg-slate-950/95 px-4 py-3 text-sm text-amber-50 shadow-2xl shadow-amber-950/40 backdrop-blur reminder-alert-toast">
-            <div className="flex gap-2">
+          <div className="fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[80] flex max-w-lg items-start justify-between gap-3 rounded-xl border border-amber-400/60 bg-slate-950/95 px-3 py-3 text-sm text-amber-50 shadow-2xl shadow-amber-950/40 backdrop-blur reminder-alert-toast sm:inset-x-auto sm:right-5 sm:top-5 sm:max-w-md sm:gap-4 sm:px-4">
+            <div className="flex min-w-0 gap-2">
               <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-300 shadow-[0_0_16px_rgba(252,211,77,0.9)]" />
-              <span className="leading-6">{alertMessage.message}</span>
+              <span className="break-words leading-6">{alertMessage.message}</span>
             </div>
             <button type="button" onClick={() => setAlertMessage(null)} className="shrink-0 rounded-md px-2 py-1 text-xs text-amber-200 transition hover:bg-amber-400/10 hover:text-white">关闭</button>
           </div>
         )}
-        <div className="relative grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <div className="relative grid grid-cols-1 gap-4 sm:gap-6 xl:grid-cols-2">
           {/* 左侧：实时浇水时间计算 */}
-          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-5">
-            <h2 className="text-3xl font-black text-blue-400 mb-1">⏱️ 实时浇水时间计算</h2>
+          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+            <h2 className="mb-1 text-2xl font-black text-blue-400 sm:text-3xl">⏱️ 实时浇水时间计算</h2>
             <p className="text-xs text-slate-400 mb-4">基于当前作物状态精确计算，想知道什么时候能收获就看这里吧~</p>
             <div className="space-y-3">
-              <div className="flex gap-2">
-                <div className="w-[30%]">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="w-full sm:w-[30%]">
                   <label className="text-sm text-slate-400 mb-1 block">作物类型(基础时间)</label>
                   <CustomSelect value={realCropKey} onChange={setRealCropKey} options={ruleOptions} className="w-full" />
                 </div>
-                <div className="w-[20%]">
+                <div className="w-full sm:w-[20%]">
                   <label className="text-sm text-slate-400 mb-1 block">还能协助浇水</label>
-                  <input type="number" value={realFriendCount} onChange={(e) => setRealFriendCount(Math.min(4, Math.max(0, Number(e.target.value))))} className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2" />
+                  <input type="number" inputMode="numeric" value={realFriendCount} onChange={(e) => setRealFriendCount(Math.min(4, Math.max(0, Number(e.target.value))))} className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2" />
                 </div>
-                <div className="w-[50%]">
+                <div className="w-full sm:w-[50%]">
                   <label className="text-sm text-slate-400 mb-1 block">每次等待时间(请选择浇水计划)</label>
                   <div className="flex gap-1">
                     <div className="flex-1">
@@ -1926,7 +2137,7 @@ export default function CropCalculator() {
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div>
                   <label className="text-sm py-0.5 text-slate-400 mb-1 block">当前时间(时/分)</label>
                   <div className="flex gap-1">
@@ -2064,20 +2275,20 @@ export default function CropCalculator() {
           </div>
 
           {/* 右侧：种植日程表 */}
-          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-5">
-            <h2 className="text-3xl font-black text-emerald-400 mb-1">🌱 种植日程表</h2>
+          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+            <h2 className="mb-1 text-2xl font-black text-emerald-400 sm:text-3xl">🌱 种植日程表</h2>
             <p className="text-xs text-slate-400 mb-4">作物从零开始种植，完整周期计算并展示，规划不同作物类型(基础时间)时间对应的种植路径。</p>
             <div className="space-y-3">
-              <div className="flex gap-2">
-                <div className="w-[30%]">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="w-full sm:w-[30%]">
                   <label className="text-sm text-slate-400 mb-1 block">作物类型(基础时间)</label>
                   <CustomSelect value={plantCropKey} onChange={setPlantCropKey} options={ruleOptions} className="w-full" />
                 </div>
-                <div className="w-[20%]">
+                <div className="w-full sm:w-[20%]">
                   <label className="text-sm text-slate-400 mb-1 block">共协助浇水次数</label>
-                  <input type="number" value={plantFriendCount} onChange={(e) => setPlantFriendCount(Math.min(4, Math.max(0, Number(e.target.value))))} className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2" />
+                  <input type="number" inputMode="numeric" value={plantFriendCount} onChange={(e) => setPlantFriendCount(Math.min(4, Math.max(0, Number(e.target.value))))} className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2" />
                 </div>
-                <div className="w-[50%]">
+                <div className="w-full sm:w-[50%]">
                   <label className="text-sm text-slate-400 mb-1 block">每次等待时间(请选择浇水计划)</label>
                   <div className="flex gap-1">
                     <div className="flex-1">
@@ -2102,12 +2313,12 @@ export default function CropCalculator() {
         </div>
 
         {/* 底部两列布局 */}
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[30%_70%]">
-          <div id="profit" className="rounded-2xl border border-slate-700 bg-slate-900/70 p-5">
-            <h2 className="text-3xl font-black text-yellow-400 mb-4">💰 商人收益计算</h2>
+        <div className="grid grid-cols-1 gap-4 sm:gap-6 xl:grid-cols-[30%_70%]">
+          <div id="profit" className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+            <h2 className="mb-3 text-2xl font-black text-yellow-400 sm:mb-4 sm:text-3xl">💰 商人收益计算</h2>
             <div className="space-y-4">
               <CustomSelect value={selectedCropId} onChange={setSelectedCropId} options={cropOptions} className="w-full" />
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-sm text-slate-400">蔬菜摊等级</label>
                   <input type="number" value={stallLevel} onChange={(e) => setStallLevel(Math.min(100, Math.max(1, Number(e.target.value))))} className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2" />
@@ -2137,7 +2348,7 @@ export default function CropCalculator() {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-5">
+          <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
             <h2 className="text-3xl font-black text-purple-400 mb-4">📋 居所浇水收益细则</h2>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">

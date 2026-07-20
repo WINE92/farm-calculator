@@ -1,4 +1,5 @@
 import './globals.css'
+
 import type { Metadata, Viewport } from 'next'
 
 export const metadata: Metadata = {
@@ -7,8 +8,10 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  width: 1300,
-  userScalable: true,
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: 'cover',
 }
 
 export default function RootLayout({

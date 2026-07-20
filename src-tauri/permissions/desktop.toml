@@ -1,0 +1,14 @@
+[[permission]]
+identifier = "allow-desktop-commands"
+description = "Allow farm calculator desktop reminder commands"
+commands.allow = [
+  "get_info",
+  "get_reminders",
+  "sync_reminders",
+  "export_reminders_json",
+  "import_reminders_json",
+  "get_autostart",
+  "set_autostart",
+  "show_window",
+  "minimize_to_tray"
+]

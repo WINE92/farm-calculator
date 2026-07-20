@@ -1,4 +1,7 @@
-declare module '*.css' {
-  const content: string
-  export default content
+export {}
+
+declare global {
+  interface Window {
+    farmDesktop?: import('@/lib/reminders/desktop').FarmDesktopApi
+  }
 }

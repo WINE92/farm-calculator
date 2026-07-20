@@ -1,6 +1,6 @@
 @import "tailwindcss";
-
 html,
+
 body {
   padding: 0;
   margin: 0;
@@ -14,6 +14,7 @@ body {
 }
 
 /* 自定义下拉框样式 - 统一美化 + 缓动动画 */
+
 .custom-select {
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%239CA3AF' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
@@ -37,18 +38,20 @@ body {
 }
 
 /* 下拉选项的背景（不同浏览器支持程度不同，但可优化） */
+
 .custom-select option {
   background-color: #0f172a; /* slate-900 */
   color: #f1f5f9;
 }
 
 /* 隐藏 number input 的上下箭头（Spinner） */
+
 input[type="number"] {
   -moz-appearance: textfield; /* Firefox */
   appearance: textfield;
 }
-
 input[type="number"]::-webkit-inner-spin-button,
+
 input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
@@ -59,27 +62,53 @@ html {
 }
 
 /* 自定义滚动条，与时间轴主题匹配 */
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 4px;
 }
+
 .custom-scrollbar::-webkit-scrollbar-track {
   background: #1e293b;
   border-radius: 4px;
 }
+
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: #334155;
   border-radius: 4px;
 }
+
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: #10b981;
 }
 
+/* 手机端真实适配（不再强制桌面宽度缩放） */
+
 @media (max-width: 768px) {
-  body {
-    min-width: 1200px; /* 强制保持桌面宽度，配合缩放 */
-    overflow-x: auto;  /* 允许横向滚动 */
-  }
+
   html {
-    font-size: 12px;
+    font-size: 15px;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    min-width: 0;
+    overflow-x: hidden;
+  }
+  input,
+  select,
+  textarea,
+
+  button {
+    font-size: 16px;
+  }
+}
+
+/* 安全区：刘海/底部手势条 */
+
+@supports (padding: max(0px, env(safe-area-inset-top))) {
+
+  body {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
   }
 }
