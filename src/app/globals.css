@@ -59,6 +59,14 @@ input[type="number"]::-webkit-outer-spin-button {
 
 html {
   scroll-behavior: smooth;
+  /* sticky 顶栏高度补偿，避免锚点跳转后标题被遮挡 */
+  scroll-padding-top: 5.5rem;
+}
+
+@media (min-width: 640px) {
+  html {
+    scroll-padding-top: 6.5rem;
+  }
 }
 
 /* 自定义滚动条，与时间轴主题匹配 */

@@ -80,7 +80,7 @@ interface PlantEvent {
 }
 
 type BaseWaitMode = 'min' | 'best' | 'manual'
-type RealWaitMode = 'fastest' | BaseWaitMode
+type RealWaitMode = 'fastest' | BaseWaitMode | 'two'
 type PlantWaitMode = BaseWaitMode | 'two'
 interface AppAlert {
   id: number
@@ -127,7 +127,7 @@ interface CalculatorSettings {
   proficiencyLevel: number
 }
 
-const realWaitModes: RealWaitMode[] = ['fastest', 'min', 'best', 'manual']
+const realWaitModes: RealWaitMode[] = ['fastest', 'min', 'best', 'two', 'manual']
 const realModes: Array<CalculatorSettings['realMode']> = ['nextWater', 'nextReduce']
 const plantWaitModes: PlantWaitMode[] = ['min', 'best', 'manual', 'two']
 
@@ -450,11 +450,17 @@ function simulateRealTime(
 function getFastestWaitPlan(
   remaining: number,
   minWait: number,
-  maxWait: number
+  maxWait: number,
+  maxCount = Number.POSITIVE_INFINITY
 ) {
+  if (maxCount <= 0 || remaining <= 0.001) return [] as number[]
+
   const waterEfficiency = 31 / 24
   const targetWaitTotal = remaining / waterEfficiency
-  const maxCycles = Math.ceil(remaining / minWait) + 1
+  const maxCycles = Math.min(
+    Math.ceil(remaining / minWait) + 1,
+    Math.floor(maxCount)
+  )
   let bestTotalWait = remaining
   let bestWaits: number[] = []
 
@@ -645,10 +651,242 @@ function simulateFastestRealTime(
   return { events, harvestTimeOffsetMinutes, totalWaterings: 1 + result.wateringCount }
 }
 
+function simulateTwoWaterRealTime(
+  totalMaturityMinutes: number,
+  remainingMinutes: number,
+  mode: 'nextWater' | 'nextReduce',
+  inputHours: number,
+  inputMins: number,
+  friendCount: number
+) {
+  const X = totalMaturityMinutes / 60
+  let remaining = remainingMinutes / 60
+  const minWait = X * 0.06
+  const maxWait = X * 0.24
+  const maxReduction = X * 0.07
+  const reductionPerWait = (w: number) => Math.min(w * 7 / 24, maxReduction)
+
+  let currentTime = 0
+  const events: RealEvent[] = []
+
+  const friendTimes = Math.min(friendCount, 4)
+  const friendReductionHours = X * 0.025 * friendTimes
+  if (friendReductionHours > 0) {
+    remaining = Math.max(0, remaining - friendReductionHours)
+    events.push({
+      type: 'friend',
+      timeOffsetMinutes: 0,
+      reductionMinutes: friendReductionHours * 60,
+      remainingMinutes: remaining * 60,
+      friendCount: friendTimes
+    })
+    if (remaining <= 0.001) {
+      events.push({ type: 'harvest', timeOffsetMinutes: 0, remainingMinutes: 0 })
+      return { events, harvestTimeOffsetMinutes: 0, totalWaterings: 0 }
+    }
+  }
+
+  let alreadyWaited = 0
+  if (mode === 'nextWater') {
+    const remainingWait = inputHours + inputMins / 60
+    alreadyWaited = Math.max(0, minWait - Math.max(remainingWait, 0))
+  } else {
+    const reductionExpected = inputHours + inputMins / 60
+    if (reductionExpected > 0) {
+      alreadyWaited = Math.min(reductionExpected * 24 / 7, maxWait)
+    }
+  }
+
+  type TwoWaterPlan = {
+    firstTotalWait: number | null
+    secondWait: number | null
+    totalTime: number
+    waterings: number
+    endsWithWater: boolean
+  }
+
+  let best: TwoWaterPlan = {
+    firstTotalWait: null,
+    secondWait: null,
+    totalTime: remaining,
+    waterings: 0,
+    endsWithWater: false
+  }
+
+  const isBetter = (candidate: TwoWaterPlan) => {
+    // 1) 优先最快成熟
+    if (candidate.totalTime < best.totalTime - 0.001) return true
+    if (candidate.totalTime > best.totalTime + 0.001) return false
+    // 2) 优先结束：最后一次浇水后立刻收获
+    if (candidate.endsWithWater !== best.endsWithWater) return candidate.endsWithWater
+    // 3) 下次尽量满减
+    const candidateFirst = candidate.firstTotalWait ?? -1
+    const bestFirst = best.firstTotalWait ?? -1
+    if (candidateFirst > bestFirst + 0.001) return true
+    if (candidateFirst < bestFirst - 0.001) return false
+    // 同等条件下少浇水（不为了浇两次而浇水）
+    return candidate.waterings < best.waterings
+  }
+
+  const firstCandidates: number[] = []
+  if (alreadyWaited >= maxWait) {
+    firstCandidates.push(maxWait)
+  } else {
+    const firstTotalWait = Math.max(minWait, alreadyWaited)
+    for (let wait = firstTotalWait; wait <= maxWait + 0.001; wait += 1 / 60) {
+      firstCandidates.push(Math.min(wait, maxWait))
+    }
+    if (!firstCandidates.includes(maxWait)) firstCandidates.push(maxWait)
+  }
+
+  const evaluateSecondWait = (remainingAfterFirst: number) => {
+    let secondWait: number | null = null
+    let totalExtra = remainingAfterFirst
+    let waterings = 0
+    let endsWithWater = false
+
+    if (remainingAfterFirst <= minWait + 0.001) {
+      return { secondWait, totalExtra, waterings, endsWithWater }
+    }
+
+    for (let wait = minWait; wait <= maxWait + 0.001; wait += 1 / 60) {
+      const w = Math.min(wait, maxWait)
+      if (w >= remainingAfterFirst - 0.001) break
+
+      const afterNatural = remainingAfterFirst - w
+      const reduction = Math.min(reductionPerWait(w), afterNatural)
+      const afterWater = afterNatural - reduction
+      const extra = afterWater <= 0.001 ? w : w + afterWater
+      const ends = afterWater <= 0.001
+
+      const betterExtra =
+        extra < totalExtra - 0.001 ||
+        (Math.abs(extra - totalExtra) <= 0.001 && ends && !endsWithWater) ||
+        (Math.abs(extra - totalExtra) <= 0.001 && ends === endsWithWater && (secondWait === null || w > secondWait))
+
+      if (betterExtra) {
+        totalExtra = extra
+        secondWait = w
+        waterings = 1
+        endsWithWater = ends
+      }
+    }
+
+    return { secondWait, totalExtra, waterings, endsWithWater }
+  }
+
+  for (const firstTotalWait of firstCandidates) {
+    const waitFromNow = Math.max(0, firstTotalWait - alreadyWaited)
+    if (waitFromNow >= remaining - 0.001) continue
+
+    const afterNatural = remaining - waitFromNow
+    const firstReduction = Math.min(reductionPerWait(firstTotalWait), afterNatural)
+    const afterFirst = Math.max(0, afterNatural - firstReduction)
+
+    if (afterFirst <= 0.001) {
+      const candidate: TwoWaterPlan = {
+        firstTotalWait,
+        secondWait: null,
+        totalTime: waitFromNow,
+        waterings: 1,
+        endsWithWater: true
+      }
+      if (isBetter(candidate)) best = candidate
+      continue
+    }
+
+    // 仅浇下一次，然后自然成熟
+    const oneWaterPlan: TwoWaterPlan = {
+      firstTotalWait,
+      secondWait: null,
+      totalTime: waitFromNow + afterFirst,
+      waterings: 1,
+      endsWithWater: false
+    }
+    if (isBetter(oneWaterPlan)) best = oneWaterPlan
+
+    // 下次 + 结束，最多两次
+    const second = evaluateSecondWait(afterFirst)
+    const twoWaterPlan: TwoWaterPlan = {
+      firstTotalWait,
+      secondWait: second.secondWait,
+      totalTime: waitFromNow + second.totalExtra,
+      waterings: 1 + second.waterings,
+      endsWithWater: second.endsWithWater
+    }
+    if (isBetter(twoWaterPlan)) best = twoWaterPlan
+  }
+
+  // 执行最优方案，生成时间轴
+  if (best.firstTotalWait === null) {
+    currentTime += remaining
+    events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+    return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 0 }
+  }
+
+  const firstWaitFromNow = Math.max(0, best.firstTotalWait - alreadyWaited)
+  currentTime += firstWaitFromNow
+  remaining -= firstWaitFromNow
+
+  if (remaining <= 0.001) {
+    events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+    return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 0 }
+  }
+
+  const firstReduction = Math.min(reductionPerWait(best.firstTotalWait), remaining)
+  remaining -= firstReduction
+  events.push({
+    type: 'water',
+    timeOffsetMinutes: currentTime * 60,
+    reductionMinutes: firstReduction * 60,
+    remainingMinutes: Math.max(0, remaining) * 60,
+    waitFromPrevMinutes: firstWaitFromNow * 60
+  })
+
+  if (remaining <= 0.001) {
+    events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+    return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 1 }
+  }
+
+  if (best.secondWait === null) {
+    currentTime += remaining
+    events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+    return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 1 }
+  }
+
+  const secondWait = best.secondWait
+  const naturalPass = Math.min(secondWait, remaining)
+  currentTime += naturalPass
+  remaining -= naturalPass
+
+  if (remaining <= 0.001) {
+    events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+    return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 1 }
+  }
+
+  const secondReduction = Math.min(reductionPerWait(secondWait), remaining)
+  remaining -= secondReduction
+  events.push({
+    type: 'water',
+    timeOffsetMinutes: currentTime * 60,
+    reductionMinutes: secondReduction * 60,
+    remainingMinutes: Math.max(0, remaining) * 60,
+    waitFromPrevMinutes: naturalPass * 60
+  })
+
+  if (remaining > 0.001) {
+    currentTime += remaining
+    remaining = 0
+  }
+  events.push({ type: 'harvest', timeOffsetMinutes: currentTime * 60, remainingMinutes: 0 })
+  return { events, harvestTimeOffsetMinutes: currentTime * 60, totalWaterings: 2 }
+}
+
 const waitOptions = [
   { value: 'fastest', label: '极限最快成熟 (动态计算)' },
   { value: 'min', label: '最短等待 (6%)' },
   { value: 'best', label: '最佳等待 (24%)' },
+  { value: 'two', label: '只浇两次（下次和结束）' },
   { value: 'manual', label: '手动设置' },
 ]
 
@@ -935,6 +1173,16 @@ export default function CropCalculator() {
     const inputMins = realMode === 'nextWater' ? nextWaterMins : reduceMins
     if (realWaitMode === 'fastest') {
       return simulateFastestRealTime(
+        totalMaturityMinutes,
+        remainingMinutes,
+        realMode,
+        inputHours,
+        inputMins,
+        realFriendCount
+      )
+    }
+    if (realWaitMode === 'two') {
+      return simulateTwoWaterRealTime(
         totalMaturityMinutes,
         remainingMinutes,
         realMode,
@@ -2314,7 +2562,7 @@ export default function CropCalculator() {
 
         {/* 底部两列布局 */}
         <div className="grid grid-cols-1 gap-4 sm:gap-6 xl:grid-cols-[30%_70%]">
-          <div id="profit" className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+          <div id="profit" className="scroll-mt-24 rounded-2xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5 sm:scroll-mt-28">
             <h2 className="mb-3 text-2xl font-black text-yellow-400 sm:mb-4 sm:text-3xl">💰 商人收益计算</h2>
             <div className="space-y-4">
               <CustomSelect value={selectedCropId} onChange={setSelectedCropId} options={cropOptions} className="w-full" />

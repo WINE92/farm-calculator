@@ -16,8 +16,6 @@ export default function HomePage() {
           </div>
           <nav className="hidden gap-8 text-slate-300 xl:flex">
             <a href="#calculator" className="transition hover:text-white">计算器</a>
-            <a href="#recommend" className="transition hover:text-white">智能推荐</a>
-            <a href="#strategy" className="transition hover:text-white">双倍周攻略</a>
             <a href="#profit" className="transition hover:text-white">商人收益</a>
             <a href="#desktop-client" className="transition hover:text-white">Windows客户端</a>
           </nav>
@@ -28,7 +26,7 @@ export default function HomePage() {
         <div className="relative mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-20 lg:py-28">
           <div className="max-w-4xl">
             <div className="mb-4 inline-flex rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-400 sm:mb-6 sm:px-4 sm:py-2 sm:text-sm">
-              实时计算 · 双倍周种植规划 · 商人收益
+              实时计算 · 浇水计划 · 商人收益
             </div>
             <h1 className="mb-4 text-3xl font-black leading-tight sm:mb-8 sm:text-5xl lg:text-6xl">
               王者荣耀世界
@@ -37,7 +35,7 @@ export default function HomePage() {
               </span>
             </h1>
             <p className="max-w-3xl text-sm leading-7 text-slate-400 sm:text-xl sm:leading-9">
-              实时计算浇水时间、双倍周路线、居所浇水收益细则
+              实时计算浇水时间、种植日程规划、居所浇水收益细则
               <br className="hidden sm:block" />
               <span className="sm:hidden"> · </span>
               商人售价、最佳种植方案
@@ -50,8 +48,8 @@ export default function HomePage() {
                 <div className="text-base font-black sm:text-2xl">秒级刷新</div>
               </div>
               <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-3 sm:rounded-2xl sm:px-6 sm:py-4">
-                <div className="text-[11px] text-slate-400 sm:text-sm">智能推荐</div>
-                <div className="text-base font-black sm:text-2xl">自动路线</div>
+                <div className="text-[11px] text-slate-400 sm:text-sm">浇水计划</div>
+                <div className="text-base font-black sm:text-2xl">精准提醒</div>
               </div>
               <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-3 sm:rounded-2xl sm:px-6 sm:py-4">
                 <div className="text-[11px] text-slate-400 sm:text-sm">平台状态</div>
@@ -61,7 +59,7 @@ export default function HomePage() {
           </div>
         </div>
       </section>
-      <section id="calculator" className="mx-auto max-w-7xl px-3 py-8 sm:px-6 sm:py-16">
+      <section id="calculator" className="mx-auto max-w-7xl scroll-mt-24 px-3 py-8 sm:px-6 sm:py-16 sm:scroll-mt-28">
         <CropCalculator />
       </section>
       <DesktopDownload />
@@ -70,7 +68,7 @@ export default function HomePage() {
           <div>© 2026 王者荣耀世界种植工具站</div>
           <div className="flex flex-wrap justify-center gap-4 sm:gap-6">
             <div>实时计算系统</div>
-            <div>双倍周规划</div>
+            <div>浇水计划</div>
             <div>收益模拟器</div>
           </div>
         </div>

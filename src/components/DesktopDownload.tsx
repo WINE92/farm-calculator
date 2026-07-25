@@ -102,7 +102,7 @@ export default function DesktopDownload() {
   if (hidden) return null
 
   return (
-    <section id="desktop-client" className="mx-auto max-w-7xl px-3 pb-10 sm:px-6 sm:pb-16">
+    <section id="desktop-client" className="mx-auto max-w-7xl scroll-mt-24 px-3 pb-10 sm:px-6 sm:pb-16 sm:scroll-mt-28">
       <div className="rounded-2xl border border-sky-500/20 bg-sky-500/5 p-4 sm:p-6 md:p-8">
         <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <div className="text-sm font-semibold uppercase tracking-wide text-sky-300">
